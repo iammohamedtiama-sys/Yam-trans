@@ -272,9 +272,6 @@ def install(app, env):
             if departure <= now():
                 raise HTTPException(422, 'Tous les départs doivent être futurs')
             arrival = departure + timedelta(minutes=req.durationMinutes)
-            if departure == original:
-                trip_ids.append(template['id'])
-                continue
             available_bus(db, c.id, template['busId'], departure, arrival)
             crew = {template.get(k) for k in ('driverId','conductorId')} - {None,''}
             if template.get('driverId'): env['validate_crew'](db,c.id,template)
