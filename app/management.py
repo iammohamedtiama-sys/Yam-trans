@@ -143,17 +143,26 @@ def install(app,env):
             try:return begin<=legacy_trip_time(p.get('createdAt') or p.get('departureAt') or p.get('depositedAt') or '')<finish
             except HTTPException:return False
         data={k:[p for p in rows(db,c.id,k) if in_period(p) and not p.get('cancelled') and p.get('status') not in {'Annulé','Remboursé'}] for k in ('tickets','shipments','ticket_baggage','expenses')}
-        segments={};agents={};channels={}
+        segments={};agents={};channels={};agent_agencies={}
+        def recorded_agency(p):
+            return str(p.get('agency') or p.get('origin') or 'Agence non renseignée')
+        def followup_agency(p):
+            if p.get('arrivedAt') or p.get('status') in {'Arrivé','Arrivé à destination','Disponible pour retrait','En magasin'}:
+                return str(p.get('destination') or p.get('agency') or 'Agence non renseignée')
+            return recorded_agency(p)
         for kind,label in [('tickets','Tickets'),('shipments','Courrier'),('ticket_baggage','Bagages')]:
-            records=data[kind];income=sum(float(p.get('paid',p.get('fee',0)) or 0) for p in records);late=0
+            records=data[kind];income=sum(float(p.get('paid',p.get('fee',0)) or 0) for p in records);late=0;late_by_agency={}
             for p in records:
                 agent=str(p.get('createdBy') or 'Non attribué');a=agents.setdefault(agent,{'id':agent,'name':next((u.name for u in people if u.id==agent),'Agent non attribué'),'tickets':0,'courier':0,'baggage':0,'cash':0,'previousCash':0});a[{'tickets':'tickets','shipments':'courier','ticket_baggage':'baggage'}[kind]]+=1;a['cash']+=float(p.get('paid',p.get('fee',0)) or 0)
+                agent_agencies.setdefault(agent,set()).add(recorded_agency(p))
                 if kind!='tickets' and p.get('status') not in {'Livré','Remis','Retiré','Retrait','Terminé'} and not p.get('deliveredAt') and not p.get('withdrawnAt'):
                     try:age=(now()-legacy_trip_time(p.get('createdAt') or '')).total_seconds()/3600
                     except HTTPException:age=0
-                    if age>policy['delayedHours']:late+=1
+                    if age>policy['delayedHours']:
+                        late+=1;agency=followup_agency(p);late_by_agency[agency]=late_by_agency.get(agency,0)+1
             channels[label]={'records':len(records),'cash':round(income,2),'delayed':late}
-            if late:add('late-'+kind,'warning',label+' : dossiers anciens',f'{late} dossier(s) dépassent {policy["delayedHours"]:g} h sans remise enregistrée.','Contrôler les arrivées et relancer les agences concernées.',module=label)
+            for agency,count in sorted(late_by_agency.items()):
+                add('late-'+kind+'-'+agency,'warning',label+' : dossiers anciens',f'{agency} : {count} dossier(s) dépassent {policy["delayedHours"]:g} h sans remise enregistrée.','Contrôler les arrivées et relancer cette agence.',module=label,agency=agency)
         # Comparable previous period, without attributing performance to a person's quality.
         duration=finish-begin
         for kind in ('tickets','shipments','ticket_baggage'):
@@ -163,9 +172,12 @@ def install(app,env):
                 if begin-duration<=at<begin and not p.get('cancelled') and p.get('status') not in {'Annulé','Remboursé'}:
                     agent=str(p.get('createdBy') or 'Non attribué');a=agents.setdefault(agent,{'id':agent,'name':next((u.name for u in people if u.id==agent),'Agent non attribué'),'tickets':0,'courier':0,'baggage':0,'cash':0,'previousCash':0})
                     a['previousCash']+=float(p.get('paid',p.get('fee',0)) or 0)
+                    agent_agencies.setdefault(agent,set()).add(recorded_agency(p))
         for a in agents.values():
             a['changePct']=round((a['cash']/a['previousCash']-1)*100,1) if a['previousCash'] else None
-            if a['changePct'] is not None and a['changePct']<=-policy['salesDropPct']:add('sales-'+a['id'],'warning','Baisse des encaissements au guichet',f'{a["name"]} : {a["changePct"]:g} % sur deux périodes de même durée.','Vérifier présence, horaires, volume de départs et qualité de saisie avant toute conclusion sur l’agent.')
+            if a['changePct'] is not None and a['changePct']<=-policy['salesDropPct']:
+                locations=', '.join(sorted(agent_agencies.get(a['id'],{'Agence non renseignée'})))
+                add('sales-'+a['id'],'warning','Baisse des encaissements au guichet',f'{locations} · {a["name"]} : {a["changePct"]:g} % sur deux périodes de même durée.','Vérifier présence, horaires, volume de départs et qualité de saisie avant toute conclusion sur l’agent.',agency=locations)
         from .transport import stops_for,span
         all_tickets=[t for t in rows(db,c.id,'tickets') if t.get('status') not in {'Annulé','Remboursé'} and not t.get('cancelled')];all_costs=rows(db,c.id,'expenses');all_courier=rows(db,c.id,'shipments');all_baggage=rows(db,c.id,'ticket_baggage')
         packs={p['id']:p for p in rows(db,c.id,'travel_packs')};refunds=rows(db,c.id,'ticket_refunds')
