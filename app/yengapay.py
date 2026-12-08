@@ -5,19 +5,37 @@ from decimal import Decimal, InvalidOperation
 from urllib import request
 from urllib.parse import quote, urlsplit
 from fastapi import HTTPException
+from contextlib import contextmanager
+from contextvars import ContextVar
+
+MERCHANT=ContextVar('yenga_merchant',default=None)
+@contextmanager
+def merchant_scope(config):
+    token=MERCHANT.set(config)
+    try:yield
+    finally:MERCHANT.reset(token)
+
+def credentials():
+    cfg=MERCHANT.get()
+    if cfg is not None:return cfg
+    return {'apiKey':os.getenv('YENGAPAY_API_KEY',''),'groupId':os.getenv('YENGAPAY_GROUP_ID',''),'projectId':os.getenv('YENGAPAY_PROJECT_ID',''),'base':os.getenv('YENGAPAY_BASE_URL','https://api.yengapay.com/api/v1')}
+
+def mode():return 'sandbox' if credentials().get('base','').rstrip('/')=='https://api.sandbox.yengapay.com/api/v1' else 'production'
+
+def test_connection():return api('GET','/project/current/{project}')
 
 BASES={'https://api.yengapay.com/api/v1','https://api.sandbox.yengapay.com/api/v1'}
 
 def configured():
-    return all(os.getenv(k,'').strip() for k in ('YENGAPAY_API_KEY','YENGAPAY_GROUP_ID','YENGAPAY_PROJECT_ID'))
+    return all(str(credentials().get(k,'')).strip() for k in ('apiKey','groupId','projectId'))
 
 def api(method, suffix, body=None):
     if not configured():raise HTTPException(503,'Le paiement en ligne sera disponible après activation par la compagnie.')
-    base=os.getenv('YENGAPAY_BASE_URL','https://api.yengapay.com/api/v1').rstrip('/')
+    cfg=credentials();base=cfg['base'].rstrip('/')
     if base not in BASES:raise HTTPException(503,'Configuration du paiement à vérifier')
-    group=quote(os.environ['YENGAPAY_GROUP_ID'],safe=''); project=quote(os.environ['YENGAPAY_PROJECT_ID'],safe='')
+    group=quote(cfg['groupId'],safe=''); project=quote(cfg['projectId'],safe='')
     url=base+'/groups/'+group+suffix.replace('{project}',project)
-    req=request.Request(url,data=json.dumps(body).encode() if body is not None else None,method=method,headers={'x-api-key':os.environ['YENGAPAY_API_KEY'],'Content-Type':'application/json','Accept':'application/json'})
+    req=request.Request(url,data=json.dumps(body).encode() if body is not None else None,method=method,headers={'x-api-key':cfg['apiKey'],'Content-Type':'application/json','Accept':'application/json'})
     # No redirects: an API key must never be forwarded to another host.
     class NoRedirect(request.HTTPRedirectHandler):
         def redirect_request(self,*args,**kwargs):return None
