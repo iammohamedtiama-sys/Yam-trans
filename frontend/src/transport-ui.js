@@ -83,15 +83,6 @@ export function createTransportUi(ctx) {
     const reservation=document.querySelector('#ticketReservationForm');
     if(reservation){
       reservation.classList.add('no-wizard');
-      const updateReservationFare=()=>{const tr=state.ticketTrips.find(t=>t.id===reservation.elements.tripId.value),bus=state.ticketBuses.find(b=>b.id===tr?.busId),seat=ctx.busSeats(bus||{}).find(s=>String(s.label)===reservation.elements.seat.value.trim());reservation.elements.amount.readOnly=true;reservation.elements.amount.value=tr&&seat?segmentFare(state.ticketRoutes.find(r=>r.id===tr.routeId),tr,tr.origin,tr.destination,seat.class):''};
-      reservation.elements.tripId.addEventListener('change',updateReservationFare);reservation.elements.seat.addEventListener('input',updateReservationFare);updateReservationFare();
-      if(!reservation.elements.expiresAt)reservation.querySelector('.grid')?.insertAdjacentHTML('beforeend','<label>Expiration de la réservation<input type="datetime-local" name="expiresAt" required></label>');
-      reservation.onsubmit=e=>{e.preventDefault();run(reservation.querySelector('button'),async()=>{
-        await synced();const d=Object.fromEntries(new FormData(reservation)),tr=state.ticketTrips.find(t=>t.id===d.tripId);
-        if(!tr)throw new Error('Choisissez un voyage');
-        const r=await api('/reservations',{...d,id:uid(),phone:ctx.normalizePhone(d.phone),amount:Number(d.amount),deposit:Number(d.deposit||0),boardingPoint:tr.origin,dropPoint:tr.destination,expiresAt:isoLocal(d.expiresAt)});
-        replace('ticketReservations',r);persist();render();
-      });};
       reservation.insertAdjacentHTML('afterend','<p><button type="button" data-transport-reservations>Convertir ou annuler une réservation</button></p>');
       reservation.parentElement.querySelector('[data-transport-reservations]').onclick=()=>navigatePage('ticketOperations');
     }
@@ -196,5 +187,5 @@ export function createTransportUi(ctx) {
     const old=hold;hold=null;
     if(old&&navigator.onLine)api('/holds/'+old.id,undefined,'DELETE').catch(()=>{});
   }
-  return {panel,bind,boardTicket:async(id,tripId,documentNumber='')=>api('/tickets/'+encodeURIComponent(id)+'/board',{tripId,documentNumber}),recoverTicket:async id=>(await api('/tickets/'+encodeURIComponent(id),undefined,'GET')).ticket,confirmTicket,selectSeat,releaseHold,enhanceTicket};
+  return {panel,bind,reserve:async data=>{await synced();return api('/reservations',data)},convert,boardTicket:async(id,tripId,documentNumber='')=>api('/tickets/'+encodeURIComponent(id)+'/board',{tripId,documentNumber}),recoverTicket:async id=>(await api('/tickets/'+encodeURIComponent(id),undefined,'GET')).ticket,confirmTicket,selectSeat,releaseHold,enhanceTicket};
 }
