@@ -884,6 +884,9 @@ def sync_v2(req: SyncRequest, token: dict[str, Any] = Depends(read_token), db: S
             if entity_type == "tickets" and current is None and _num(payload.get("discount")) != 0:
                 conflicts.append({"type":"discount_disabled","entityType":entity_type,"id":entity_id,"message":"Les remises sont désactivées au guichet"})
                 continue
+            if entity_type == 'tickets' and payload.get('paymentMethod')=='YAM PASS' and current is None:
+                conflicts.append({'type':'wallet_server_required','entityType':entity_type,'id':entity_id,'message':'Paiement YAM PASS réservé au portefeuille serveur'})
+                continue
             if entity_type == "tickets" and payload.get("packId") and current is None:
                 conflicts.append({"type":"prepaid_online_required","entityType":entity_type,"id":entity_id,"message":"Un carnet doit être débité par la confirmation serveur"})
                 continue
@@ -1515,6 +1518,8 @@ def _write_notification_log(db: Session, company: Company, payload: dict[str,Any
 @app.post("/api/v2/notifications/send")
 def send_notification(req: NotificationSendRequest, token: dict[str,Any]=Depends(read_token), db: Session=Depends(db_session)):
     company=require_company(token,db); ch=req.channel.strip().lower()
+    if req.kind in {'trip-notice','promotion'} and not action_allowed(resolve_company_user(token,db)[1],'notifications.manage'):
+        raise HTTPException(403,'Envoi de campagne non autorisé')
     if ch not in {"sms","whatsapp"}: raise HTTPException(400,"Canal invalide")
     st=dict(company.settings or {}); features=dict(st.get("features") or {}); msg=dict(st.get("messaging") or {})
     if not features.get(ch,False): raise HTTPException(403,f"Canal {ch} non autorisé pour cette société")
