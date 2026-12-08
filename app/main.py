@@ -885,6 +885,9 @@ def sync_v2(req: SyncRequest, token: dict[str, Any] = Depends(read_token), db: S
             if entity_type == "tickets" and current is None and _num(payload.get("discount")) != 0:
                 conflicts.append({"type":"discount_disabled","entityType":entity_type,"id":entity_id,"message":"Les remises sont désactivées au guichet"})
                 continue
+            if entity_type=='tickets' and current is None and (payload.get('manualReference') or payload.get('paymentMethod')=='Billet manuel'):
+                conflicts.append({'type':'manual_ticket_server_required','entityType':entity_type,'id':entity_id,'message':'Utilisez la confirmation serveur des billets manuels'})
+                continue
             if entity_type == 'tickets' and payload.get('paymentMethod')=='YAM PASS' and current is None:
                 conflicts.append({'type':'wallet_server_required','entityType':entity_type,'id':entity_id,'message':'Paiement YAM PASS réservé au portefeuille serveur'})
                 continue
