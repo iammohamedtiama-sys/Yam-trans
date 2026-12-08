@@ -300,6 +300,9 @@ def install(app, env):
             departure=datetime.fromisoformat(tr["departureAt"].replace("Z","+00:00"))
             if departure.tzinfo is None:
                 departure=departure.replace(tzinfo=timezone.utc)
+            # New unpaid reservations expire two hours before the scheduled departure.
+            if req.deposit == 0:
+                expiry = departure - timedelta(hours=2)
             if not now()<expiry<=departure:
                 raise ValueError()
         except (ValueError,TypeError):
