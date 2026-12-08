@@ -1681,6 +1681,8 @@ install_gps(app, globals())
 
 from .cashdesk import install as install_cashdesk
 install_cashdesk(app, globals())
+from .birthday_sms import install as install_birthday_sms
+install_birthday_sms(app, globals())
 install_management(app, globals())
 install_baggage_checks(app, globals())
 install_permissions(app, globals())
