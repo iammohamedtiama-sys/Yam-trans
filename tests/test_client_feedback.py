@@ -56,3 +56,16 @@ def test_wallet_credit_and_booking_atomic(setup,payment,monkeypatch):
     assert len(client.get(path,headers=h).json()['entries'])==2
     assert client.get(path,headers=other).json()['entries']==[]
     assert post(setup[0],'/tickets/confirm',{'ticket':ticket('fake',seat='A2',fare=7000,paid=7000,paymentMethod='YAM PASS')}).status_code==403
+
+def test_courier_manifest_requires_individual_receipt(setup):
+    h,cid,_=setup
+    with m.SessionLocal() as db:
+        row=db.get(m.EntityV3,{'company_id':cid,'entity_type':'shipments','entity_id':'courier'})
+        row.payload={**row.payload,'status':'Expédié','manifestId':'manifest-check'}
+        db.add(m.EntityV3(company_id=cid,entity_type='manifests',entity_id='manifest-check',payload={'id':'manifest-check','code':'M-CHECK','origin':'Ouaga','destination':'Bobo','shipmentIds':['courier'],'dispatchedAt':m.utcnow().isoformat()},version=1,updated_at=m.utcnow(),deleted=False))
+        db.commit()
+    base='/api/v2/courier/manifests/manifest-check'
+    assert client.post(base+'/close-receipt',headers=h).status_code==409
+    assert client.post(base+'/receive',headers=h,json={'code':'ABSENT'}).status_code==404
+    assert client.post(base+'/receive',headers=h,json={'code':'OUA-001'}).json()['status']=='Arrivé à destination'
+    assert client.post(base+'/close-receipt',headers=h).json()['arrivedAt']
