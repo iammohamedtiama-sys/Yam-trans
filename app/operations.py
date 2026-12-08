@@ -410,7 +410,7 @@ def install(app, env):
         tr=get(db,c.id,'ticket_trips',req.tripId)
         if req.mode=='reprogram':
             from .extensions import legacy_trip_time
-            if t.get('packId') or float(t.get('paid') or 0)<float(t.get('fare') or 0) or (not t.get('noShow') and legacy_trip_time(t.get('departureAt'))>now()):
+            if t.get('packId') or float(t.get('manualPaid') or t.get('paid') or 0)<float(t.get('fare') or 0) or (not t.get('noShow') and legacy_trip_time(t.get('departureAt'))>now()):
                 raise HTTPException(422,'La reprogrammation gratuite concerne un billet payé et un départ manqué')
             if req.tripId==t.get('tripId') or legacy_trip_time(tr.get('departureAt'))<=now():
                 raise HTTPException(422,'Choisissez un nouveau départ futur')
