@@ -32,6 +32,13 @@ class Booking(BaseModel):
     passengerCategory:str=Field(default='adult',pattern='^(adult|child)$')
 
 
+class WalletTopup(BaseModel):
+    id:str=Field(pattern=r'^[a-zA-Z0-9-]{16,80}$')
+    amount:int=Field(ge=100,le=50000,strict=True)
+
+class WalletBooking(Booking):
+    password:str=Field(min_length=10,max_length=200)
+
 class Traveller(BaseModel):
     id:str=Field(pattern=r'^[a-zA-Z0-9-]{8,80}$')
     name:str=Field(min_length=2,max_length=120)
@@ -79,6 +86,29 @@ def install(app,env):
         if not c or not c.active:raise HTTPException(503,'Le service de la compagnie est indisponible pour le moment')
         if write:lock_company(db,Company,c.id)
         return c
+    def wallet_enabled(c):
+        # Pilot only: never enable a real-money wallet by changing a UI switch.
+        return (os.getenv('YAMPASS_ENABLE')=='1' and
+                os.getenv('YENGAPAY_BASE_URL','').rstrip('/')=='https://api.sandbox.yengapay.com/api/v1' and
+                bool((c.settings or {}).get('features',{}).get('yamPass')) and yengapay.configured())
+    def require_wallet(c):
+        if not wallet_enabled(c):raise HTTPException(503,'YAM PASS est en phase de test et n’est pas activé pour cette compagnie.')
+    def wallet_view(db,c,a):
+        entries=[x for x in rows(db,c.id,'passenger_wallet_entries') if x.get('accountId')==a['id']]
+        topups=[x for x in rows(db,c.id,'passenger_wallet_topups') if x.get('accountId')==a['id']]
+        return {'balance':sum(x['delta'] for x in entries),'currency':'XOF',
+                'entries':[{k:x.get(k) for k in ('id','delta','kind','createdAt','reference')} for x in sorted(entries,key=lambda x:x['createdAt'],reverse=True)[:100]],
+                'topups':[{k:x.get(k) for k in ('id','amount','status','checkoutUrl','createdAt')} for x in sorted(topups,key=lambda x:x['createdAt'],reverse=True)[:50]]}
+    def wallet_password(db,c,a,password):
+        key='wallet-'+a['id']
+        try:limit=get(db,c.id,'passenger_login_limits',key)
+        except HTTPException:limit={'id':key,'failures':0,'until':now().isoformat()}
+        if limit['until']>now().isoformat() and limit['failures']>=5:raise HTTPException(429,'Trop de tentatives. Réessayez dans quinze minutes.')
+        digest=hashlib.pbkdf2_hmac('sha256',password.encode(),a['salt'].encode(),210000).hex()
+        if not hmac.compare_digest(digest,a['passwordHash']):
+            put(db,c.id,'passenger_login_limits',{'id':key,'failures':(limit['failures'] if limit['until']>now().isoformat() else 0)+1,'until':(now()+timedelta(minutes=15)).isoformat()})
+            db.commit();raise HTTPException(403,'Mot de passe incorrect')
+        put(db,c.id,'passenger_login_limits',{'id':key,'failures':0,'until':now().isoformat()})
     def profile(a):return {k:a.get(k,'') for k in ('id','name','email','phone')}
     def account(db,c,authorization):
         raw=authorization.removeprefix('Bearer ')
@@ -95,10 +125,13 @@ def install(app,env):
         safe={k:o.get(k) for k in ('id','amount','status','tripId','seat','boardingPoint','dropPoint','departureAt','passengerName','phone','expiresAt','checkoutUrl','message','passengerCategory','createdAt')}
         if o.get('ticketId'):
             t=get(db,c.id,'tickets',o['ticketId']);safe['ticket']={k:t.get(k) for k in ('id','pnr','passengerName','phone','seat','seatClass','boardingPoint','dropPoint','departureAt','fare','paid','status','boarded','busLabel')}
-        tr=next((t for t in rows(db,c.id,'ticket_trips') if t['id']==o['tripId']),{})
+        if safe.get('ticket'):
+            for k in ('seat','boardingPoint','dropPoint','departureAt'):safe[k]=safe['ticket'].get(k) or safe.get(k)
+            safe['tripId']=t.get('tripId') or safe['tripId']
+        tr=next((t for t in rows(db,c.id,'ticket_trips') if t['id']==safe['tripId']),{})
         safe['tripStatus']=tr.get('status','')
         safe['stops']=safe_stops(tr)
-        share=next((share for share in rows(db,c.id,'trip_shares') if share.get('active') and share.get('tripId')==o['tripId']),None)
+        share=next((share for share in rows(db,c.id,'trip_shares') if share.get('active') and share.get('tripId')==safe['tripId']),None)
         if share and o.get('ticketId') and safe['ticket'].get('status') not in {'Annulé','Remboursé'}:
             safe['trackingUrl']=env['PUBLIC_BASE_URL']+'/voyage/'+share['token']
         return safe
@@ -136,7 +169,7 @@ def install(app,env):
             out=env['agency_public_info'](db,c.id,agency.get('name',''))
             phone=str(agency.get('phone') or c.phone or '')
             agencies.append({k:out.get(k,'') for k in ('name','city','address','pickupDirections','mapsUrl')}|{'id':agency['id'],'phone':phone})
-        return {'version':'1.1.0','company':c.name,'phone':c.phone,'cities':sorted(cities),'routes':list(routes.values())[:12],'agencies':agencies,'paymentEnabled':yengapay.configured(),'currency':'XOF'}
+        return {'version':'1.1.0','company':c.name,'phone':c.phone,'cities':sorted(cities),'routes':list(routes.values())[:12],'agencies':agencies,'paymentEnabled':yengapay.configured(),'walletEnabled':wallet_enabled(c),'currency':'XOF'}
     def safe_stops(tr):
         try:return journey_stops(tr)
         except HTTPException:return []
@@ -183,6 +216,70 @@ def install(app,env):
     @app.post('/api/v2/passenger/logout')
     def logout(authorization:str=Header(default=''),db=Depends(session)):
         c=company(db,True);account(db,c,authorization);key=hashlib.sha256(authorization.removeprefix('Bearer ').encode()).hexdigest();s=get(db,c.id,'passenger_sessions',key);put(db,c.id,'passenger_sessions',{**s,'revoked':True});db.commit();return {'ok':True}
+
+    @app.get('/api/v2/passenger/wallet')
+    def wallet(authorization:str=Header(default=''),db=Depends(session)):
+        c=company(db);a=account(db,c,authorization);require_wallet(c);return wallet_view(db,c,a)
+
+    @app.post('/api/v2/passenger/wallet/topups')
+    def topup(req:WalletTopup,authorization:str=Header(default=''),db=Depends(session)):
+        c=company(db,True);a=account(db,c,authorization);require_wallet(c)
+        ident='wallet-'+req.id
+        try:o=get(db,c.id,'passenger_wallet_topups',ident)
+        except HTTPException:o=None
+        if o:
+            if o['accountId']!=a['id'] or o['amount']!=req.amount:raise HTTPException(409,'Référence de recharge déjà utilisée')
+            return wallet_view(db,c,a)
+        # Bound test exposure. Include open or ambiguous topups; never silently create another intent.
+        view=wallet_view(db,c,a)
+        outstanding=sum(x['amount'] for x in rows(db,c.id,'passenger_wallet_topups') if x.get('accountId')==a['id'] and x.get('status')!='Créditée')
+        if view['balance']+outstanding+req.amount>200000:raise HTTPException(409,'Plafond du portefeuille de test atteint')
+        o=put(db,c.id,'passenger_wallet_topups',{'id':ident,'accountId':a['id'],'amount':req.amount,'status':'Préparation','createdAt':now().isoformat()});db.commit()
+        try:
+            intent=yengapay.create(ident,req.amount,'Recharge YAM PASS (test)');iid=yengapay.intent_id(intent);url=yengapay.checkout_url(intent)
+            if not iid:raise HTTPException(502,'Identifiant de paiement manquant')
+        except HTTPException:
+            lock_company(db,Company,c.id);db.expire_all();o=get(db,c.id,'passenger_wallet_topups',ident)
+            put(db,c.id,'passenger_wallet_topups',{**o,'status':'À vérifier'});db.commit();raise
+        lock_company(db,Company,c.id);db.expire_all();o=get(db,c.id,'passenger_wallet_topups',ident)
+        put(db,c.id,'passenger_wallet_topups',{**o,'status':'En attente','intentId':iid,'checkoutUrl':url});db.commit();return wallet_view(db,c,a)
+
+    @app.post('/api/v2/passenger/wallet/topups/{ident}/verify')
+    def verify_topup(ident:str,authorization:str=Header(default=''),db=Depends(session)):
+        c=company(db);a=account(db,c,authorization);require_wallet(c);o=get(db,c.id,'passenger_wallet_topups',ident)
+        if o['accountId']!=a['id']:raise HTTPException(404,'Recharge introuvable')
+        if o['status']=='Créditée':return wallet_view(db,c,a)
+        if not o.get('intentId'):raise HTTPException(409,'Recharge à vérifier avec la compagnie')
+        if not yengapay.verified_paid(yengapay.retrieve(o['intentId']),o):return wallet_view(db,c,a)
+        lock_company(db,Company,c.id);db.expire_all();o=get(db,c.id,'passenger_wallet_topups',ident)
+        if o['status']!='Créditée':
+            put(db,c.id,'passenger_wallet_entries',{'id':'credit-'+ident,'accountId':a['id'],'delta':o['amount'],'kind':'Recharge','reference':ident,'createdAt':now().isoformat()})
+            put(db,c.id,'passenger_wallet_topups',{**o,'status':'Créditée','checkoutUrl':'','creditedAt':now().isoformat()})
+        db.commit();return wallet_view(db,c,a)
+
+    @app.post('/api/v2/passenger/wallet/book')
+    def wallet_book(req:WalletBooking,authorization:str=Header(default=''),db=Depends(session)):
+        c=company(db,True);a=account(db,c,authorization);require_wallet(c)
+        try:existing=get(db,c.id,'passenger_orders',req.id)
+        except HTTPException:existing=None
+        if existing:
+            if existing['accountId']!=a['id'] or existing.get('walletPayment') is not True:raise HTTPException(409,'Référence déjà utilisée')
+            return public_order(db,c,existing)
+        wallet_password(db,c,a,req.password)
+        tr=get(db,c.id,'ticket_trips',req.tripId);payload=req.model_dump(exclude={'password'})
+        segment=canonical_segment(tr,payload);segment['passengerCategory']=req.passengerCategory
+        quote=quote_trip(db,c,tr,segment);seat=next((x for x in quote['seats'] if x['label']==req.seat and x['available']),None)
+        if not seat:raise HTTPException(409,'Place indisponible')
+        amount=seat['fare']
+        if wallet_view(db,c,a)['balance']<amount:raise HTTPException(409,'Solde YAM PASS insuffisant')
+        pnr='YT-'+secrets.token_hex(12).upper()
+        actor=SimpleNamespace(id='passenger:'+a['id'],name=a['name'],agency='Vente en ligne',role='online_sales',modules={})
+        ticket={'id':'online-'+req.id,'pnr':pnr,'tripId':req.tripId,'seat':req.seat,**segment,'passengerName':req.passengerName,'phone':req.phone,'fare':amount,'paid':amount,'paymentMethod':'YAM PASS','paymentReference':req.id}
+        result=env['passenger_issue_ticket'](ConfirmRequest(ticket=ticket),c,actor,db)
+        at=now().isoformat()
+        put(db,c.id,'passenger_wallet_entries',{'id':'debit-'+req.id,'accountId':a['id'],'delta':-amount,'kind':'Billet','reference':pnr,'createdAt':at})
+        order=put(db,c.id,'passenger_orders',{'id':req.id,**payload,**segment,'accountId':a['id'],'pnr':pnr,'amount':amount,'status':'Billet confirmé','walletPayment':True,'ticketId':result['ticket']['id'],'departureAt':tr['departureAt'],'createdAt':at,'paidAt':at})
+        db.commit();return public_order(db,c,order)
 
     @app.get('/api/v2/passenger/orders')
     def orders(authorization:str=Header(default=''),db=Depends(session)):
