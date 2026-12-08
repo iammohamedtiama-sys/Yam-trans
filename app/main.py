@@ -13,6 +13,7 @@ from typing import Any, Optional
 from types import SimpleNamespace
 from .permissions import allowed as action_allowed, normalize as normalize_permissions, sync_actions, install as install_permissions
 from .management import install as install_management
+from .baggage_check import install as install_baggage_checks, PROTECTED as BAGGAGE_PROTECTED
 from urllib.parse import quote_plus
 from urllib import request as urlrequest, error as urlerror
 
@@ -770,6 +771,15 @@ def sync_v2(req: SyncRequest, token: dict[str, Any] = Depends(read_token), db: S
             if req.deviceId and not payload.get("_deviceId"):
                 payload["_deviceId"] = req.deviceId
             current = db.get(EntityV3, {"company_id": company.id, "entity_type": entity_type, "entity_id": entity_id})
+            if entity_type == 'ticket_baggage':
+                old_payload = dict(current.payload or {}) if current else {}
+                if (old_payload.get('status') in BAGGAGE_PROTECTED or payload.get('status') in BAGGAGE_PROTECTED) and payload.get('status') != old_payload.get('status'):
+                    conflicts.append({'type':'baggage_checkpoint_required','entityType':entity_type,'id':entity_id,'message':'Utilisez le contrôle bagage confirmé par le serveur'})
+                    continue
+                protected_baggage_fields=('warehouseReleasedAt','warehouseReleasedBy','gateExitedAt','gateExitedBy')
+                if any(payload.get(k)!=old_payload.get(k) for k in protected_baggage_fields):
+                    conflicts.append({'type':'baggage_checkpoint_required','entityType':entity_type,'id':entity_id,'message':'Historique de contrôle protégé'})
+                    continue
             if entity_type == 'manifests' and current is not None and manifest_locked(current.payload):
                 if manifest_content(payload) != manifest_content(current.payload):
                     conflicts.append({'type':'manifest_locked','entityType':entity_type,'id':entity_id,'message':LOCK_MESSAGE})
@@ -1661,6 +1671,7 @@ install_extensions(app, globals())
 install_gps(app, globals())
 
 install_management(app, globals())
+install_baggage_checks(app, globals())
 install_permissions(app, globals())
 
 install_passenger(app, globals())
