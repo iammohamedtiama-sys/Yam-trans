@@ -12,19 +12,22 @@ GROUPS = {
 'Tickets': {'tickets.view':'Consulter les billets','tickets.sell':'Vendre / enregistrer un billet','tickets.reserve':'Réserver une place','tickets.cancel_reservation':'Annuler une réservation','tickets.board':'Contrôler et embarquer','tickets.payment':'Encaisser un solde','tickets.refund':'Rembourser un billet','tickets.transfer':'Transférer un billet','tickets.print':'Imprimer / exporter un billet','tickets.customers':'Gérer les clients Tickets','identity.capture':'Photographier et lire une pièce','identity.lookup':'Rechercher par pièce'},
 'Exploitation': {'trips.view':'Consulter les départs','trips.manage':'Programmer / modifier les départs','trips.assign':'Affecter les équipages','trips.close':'Clôturer un voyage','trips.expenses':'Enregistrer les charges du voyage','trips.manifest':'Gérer les manifestes','fleet.manage':'Gérer bus et maintenance','gps.view':'Voir les positions GPS','gps.publish':'Transmettre sa position / une étape','gps.share':'Partager / révoquer le suivi public','gps.devices':'Configurer les boîtiers GPS'},
 'Courrier': {'courier.view':'Consulter le courrier','courier.create':'Enregistrer un colis','courier.edit':'Modifier un colis','courier.load':'Charger / affecter un colis','courier.receive':'Déclarer une arrivée','courier.deliver':'Remettre au destinataire','courier.payment':'Encaisser le courrier','courier.print':'Imprimer reçus et bordereaux'},
-'Bagages': {'baggage.view':'Consulter les bagages','baggage.create':'Enregistrer un bagage','baggage.edit':'Modifier un bagage','baggage.load':'Charger un bagage','baggage.receive':'Déclarer une arrivée bagage','baggage.deliver':'Restituer un bagage','baggage.payment':'Encaisser les bagages','baggage.print':'Imprimer une étiquette / un reçu'},
+'Bagages': {'baggage.view':'Consulter les bagages','baggage.create':'Enregistrer un bagage','baggage.edit':'Modifier un bagage','baggage.load':'Charger un bagage','baggage.receive':'Déclarer une arrivée bagage','baggage.deliver':'Restituer un bagage','baggage.gate':'Contrôler la sortie définitive de la gare','baggage.payment':'Encaisser les bagages','baggage.print':'Imprimer une étiquette / un reçu'},
 'Gestion': {'reports.view':'Consulter les rapports financiers','insights.view':'Consulter les suggestions et alertes','insights.configure':'Configurer les seuils d’alerte','insights.ai':'Demander une synthèse IA anonymisée','stock.manage':'Gérer les pièces et mouvements de stock','charters.manage':'Gérer les voyages privés','charters.payment':'Encaisser les voyages privés','parking.manage':'Gérer le parking','notifications.manage':'Configurer et envoyer les notifications','backup.export':'Exporter toutes les données','users.manage':'Gérer les comptes et droits','settings.manage':'Gérer agences, lignes et paramètres'},
 'Personnel et paie': {'staff.view':'Voir affectations et charge des équipages','payroll.view':'Consulter les préparations de paie','payroll.prepare':'Préparer une paie','payroll.approve':'Valider une paie','payroll.pay':'Enregistrer un paiement de salaire'} }
 CATALOG={k:{'label':v,'group':g} for g,items in GROUPS.items() for k,v in items.items()}
 PROFILES={
 'driver':{'label':'Chauffeur','actions':['trips.view','gps.publish','tickets.view']},
 'conductor':{'label':'Convoyeur','actions':['trips.view','gps.publish','tickets.view','tickets.sell','tickets.reserve','tickets.board','tickets.payment','tickets.print','identity.capture','identity.lookup','baggage.view','baggage.create','baggage.load','baggage.receive','baggage.payment','baggage.print','courier.view','courier.create','courier.load','courier.receive','courier.payment','courier.print']},
-'counter':{'label':'Agent de guichet','actions':[k for k in CATALOG if k.startswith(('courier.','baggage.'))]+['tickets.view','tickets.sell','tickets.reserve','tickets.cancel_reservation','tickets.payment','tickets.print','tickets.customers','identity.capture','identity.lookup','trips.view']},
+'counter':{'label':'Agent de guichet','actions':[k for k in CATALOG if k.startswith(('courier.','baggage.')) and k!='baggage.gate']+['tickets.view','tickets.sell','tickets.reserve','tickets.cancel_reservation','tickets.payment','tickets.print','tickets.customers','identity.capture','identity.lookup','trips.view']},
 'boarding':{'label':'Contrôleur d’embarquement','actions':['trips.view','tickets.view','tickets.board','identity.capture','identity.lookup']},
 'dispatcher':{'label':'Responsable exploitation','actions':[k for k in CATALOG if k.startswith(('trips.','gps.'))]+['tickets.view','fleet.manage','staff.view','insights.view','courier.view','courier.load','baggage.view','baggage.load']},
 'cashier':{'label':'Caissier','actions':['tickets.view','tickets.payment','courier.view','courier.payment','baggage.view','baggage.payment','reports.view','charters.payment']},
 'accountant':{'label':'Comptable / paie','actions':['reports.view','insights.view','staff.view','payroll.view','payroll.prepare','payroll.pay']},
 'mechanic':{'label':'Mécanicien / magasinier','actions':['fleet.manage','stock.manage','trips.view']},
+'bag_store':{'label':'Magasinier bagages','actions':['baggage.view','baggage.receive']},
+'bag_release':{'label':'Agent de retrait bagages','actions':['baggage.view','baggage.deliver']},
+'gate_guard':{'label':'Vigile – contrôle sortie','actions':['baggage.view','baggage.gate']},
 'manager':{'label':'Responsable de gare','actions':list(CATALOG)},
 'custom':{'label':'Profil personnalisé','actions':[]}}
 
@@ -41,6 +44,7 @@ def allowed(user, action):
     roles=set(mods.get('ticketRoles') or [])
     if 'manager' in roles:return True
     if action.startswith('courier.'):return mods.get('courier',True)
+    if action=='baggage.gate':return False
     if action.startswith('baggage.'):return mods.get('baggage',True)
     if action.startswith('payroll.') or action in {'users.manage','settings.manage','backup.export','insights.configure'}:return False
     if action in {'reports.view','insights.view','insights.ai','staff.view'}:return 'reports' in roles or 'dispatch' in roles
