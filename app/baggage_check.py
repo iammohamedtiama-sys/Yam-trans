@@ -60,3 +60,48 @@ def install(app, env):
         row.payload=item;row.version+=1;row.updated_at=now()
         db.commit()
         return item
+
+    @app.post('/api/v2/courier/manifests/{ident}/receive')
+    def receive_courier(ident: str, req: Check, token=Depends(auth), db=Depends(session)):
+        lock_company(db,Company,token.get('cid'));c,u=env['resolve_company_user'](token,db)
+        if not allowed(u,'courier.receive') or not (c.settings or {}).get('modules',{}).get('courier',True):raise HTTPException(403,'Réception courrier non autorisée')
+        manifest=db.get(Entity,{'company_id':c.id,'entity_type':'manifests','entity_id':ident})
+        if not manifest or manifest.deleted:raise HTTPException(404,'Bordereau introuvable')
+        m=dict(manifest.payload)
+        if not m.get('dispatchedAt') or m.get('arrivedAt'):raise HTTPException(409,'Bordereau non expédié ou déjà clôturé')
+        if u.role not in {'admin','company_admin','superuser'} and u.agency not in {m.get('destination'),'Toutes'}:raise HTTPException(403,'Réception réservée à l’agence de destination')
+        candidates=[]
+        for sid in m.get('shipmentIds',[]):
+            row=db.get(Entity,{'company_id':c.id,'entity_type':'shipments','entity_id':sid})
+            if row and not row.deleted and str(row.payload.get('code','')).strip().upper()==req.code.strip().upper():candidates.append(row)
+        if len(candidates)!=1:raise HTTPException(404,'Cet envoi ne figure pas sur ce bordereau')
+        row=candidates[0];item=dict(row.payload)
+        if item.get('cancelled') or item.get('status')=='Annulé':raise HTTPException(409,'Envoi annulé')
+        if item.get('status') in {'Arrivé à destination','Disponible pour retrait','Livré'} and item.get('receivedAt'):return item
+        if item.get('status')!='Expédié':raise HTTPException(409,'Envoi non expédié')
+        at=now().isoformat()
+        item.update(status='Arrivé à destination',receivedAt=at,receivedBy=u.id,updatedAt=at,
+                    events=[*(item.get('events') or []),{'status':'Arrivé à destination','at':at,'userId':u.id,'agency':u.agency,'note':'Contrôle individuel du bordereau '+ident}],_serverVersion=row.version+1)
+        row.payload=item;row.version+=1;row.updated_at=now();db.commit();return item
+
+    @app.post('/api/v2/courier/manifests/{ident}/close-receipt')
+    def close_courier_receipt(ident: str, token=Depends(auth), db=Depends(session)):
+        lock_company(db,Company,token.get('cid'));c,u=env['resolve_company_user'](token,db)
+        if not allowed(u,'courier.receive') or not (c.settings or {}).get('modules',{}).get('courier',True):raise HTTPException(403,'Réception courrier non autorisée')
+        row=db.get(Entity,{'company_id':c.id,'entity_type':'manifests','entity_id':ident})
+        if not row or row.deleted:raise HTTPException(404,'Bordereau introuvable')
+        m=dict(row.payload)
+        if u.role not in {'admin','company_admin','superuser'} and u.agency not in {m.get('destination'),'Toutes'}:raise HTTPException(403,'Réception réservée à l’agence de destination')
+        if m.get('arrivedAt'):return m
+        if not m.get('dispatchedAt'):raise HTTPException(409,'Bordereau non expédié')
+        pending=[];count=0
+        for sid in m.get('shipmentIds',[]):
+            sh=db.get(Entity,{'company_id':c.id,'entity_type':'shipments','entity_id':sid})
+            if not sh or sh.deleted:pending.append(sid);continue
+            p=sh.payload
+            if p.get('cancelled') or p.get('status')=='Annulé':continue
+            count+=1
+            if not p.get('receivedAt') or p.get('status') not in {'Arrivé à destination','Disponible pour retrait','Livré'}:pending.append(p.get('code',sid))
+        if pending or not count:raise HTTPException(409,f'{len(pending)} dossier(s) non contrôlé(s) ; aucune arrivée globale ne sera enregistrée')
+        at=now().isoformat();m.update(arrivedAt=at,arrivedBy=u.id,updatedAt=at,_serverVersion=row.version+1)
+        row.payload=m;row.version+=1;row.updated_at=now();db.commit();return m
