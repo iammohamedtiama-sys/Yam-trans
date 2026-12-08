@@ -773,7 +773,7 @@ def sync_v2(req: SyncRequest, token: dict[str, Any] = Depends(read_token), db: S
             current = db.get(EntityV3, {"company_id": company.id, "entity_type": entity_type, "entity_id": entity_id})
             if entity_type == 'ticket_baggage':
                 old_payload = dict(current.payload or {}) if current else {}
-                if (old_payload.get('status') in BAGGAGE_PROTECTED or payload.get('status') in BAGGAGE_PROTECTED) and payload.get('status') != old_payload.get('status'):
+                if (old_payload.get('status') in BAGGAGE_PROTECTED | {'Arrivé','Retiré'} or payload.get('status') in BAGGAGE_PROTECTED | {'Arrivé','Retiré'}) and payload.get('status') != old_payload.get('status'):
                     conflicts.append({'type':'baggage_checkpoint_required','entityType':entity_type,'id':entity_id,'message':'Utilisez le contrôle bagage confirmé par le serveur'})
                     continue
                 protected_baggage_fields=('warehouseReleasedAt','warehouseReleasedBy','gateExitedAt','gateExitedBy')
@@ -1019,9 +1019,9 @@ def sync_v2(req: SyncRequest, token: dict[str, Any] = Depends(read_token), db: S
             result[row.entity_type].append(p)
     if isinstance((sync_actor.modules or {}).get('permissions'),dict):
         for kind in list(result):
-            family='tickets' if kind.startswith(('ticket','loyalty')) else 'courier' if kind in {'shipments','customers','payments','withdrawals','manifests'} else None
-            if family and not any(action_allowed(sync_actor,a) for a in ({'tickets':['tickets.view','tickets.sell','tickets.board','trips.view'],'courier':['courier.view','courier.create']}[family])):result[kind]=[]
-            if kind=='ticket_baggage' and not any(action_allowed(sync_actor,a) for a in ('baggage.view','baggage.create')):result[kind]=[]
+            family='baggage' if kind=='ticket_baggage' else 'tickets' if kind.startswith(('ticket','loyalty')) else 'courier' if kind in {'shipments','customers','payments','withdrawals','manifests'} else None
+            if family and not any(action_allowed(sync_actor,a) for a in ({'tickets':['tickets.view','tickets.sell','tickets.board','trips.view'],'courier':['courier.view','courier.create'],'baggage':['baggage.view','baggage.create','baggage.receive','baggage.deliver','baggage.gate']}[family])):result[kind]=[]
+            if kind=='ticket_baggage' and (sync_actor.modules or {}).get('profile') in {'bag_store','bag_release','gate_guard'} and sync_actor.agency!='Toutes':result[kind]=[p for p in result[kind] if p.get('destination')==sync_actor.agency]
             if kind=='expenses' and not action_allowed(sync_actor,'reports.view'):result[kind]=[]
         if (sync_actor.modules or {}).get('profile') in {'driver','conductor'}:
             assigned={t['id'] for t in result.get('ticket_trips',[]) if sync_actor.id in {t.get('driverId'),t.get('conductorId')}}
