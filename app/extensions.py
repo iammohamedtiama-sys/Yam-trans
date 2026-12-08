@@ -77,6 +77,7 @@ class Slot(Operation):
 
 class Preferences(BaseModel):
     stageNotifications: bool
+    stageTemplate: str = Field(default='{societe} : {depart} → {destination} · {etape}. {message}', min_length=1, max_length=500)
 
 
 def parse_time(value):
@@ -186,7 +187,7 @@ def install(app, env):
         c, u = access(db, token, {'sales', 'dispatch', 'reports'})
         manager = is_manager(u)
         roles = set((u.modules or {}).get('ticketRoles', []))
-        result = {'preferences': {'stageNotifications': bool((c.settings or {}).get('stageNotifications'))}}
+        result = {'preferences': {'stageNotifications': bool((c.settings or {}).get('stageNotifications')), 'stageTemplate': (c.settings or {}).get('stageTemplate') or '{societe} : {depart} → {destination} · {etape}. {message}'}}
         if manager or 'dispatch' in roles:
             movements = rows(db, c.id, 'stock_movements')
             items = []
@@ -271,10 +272,19 @@ def install(app, env):
             if departure <= now():
                 raise HTTPException(422, 'Tous les départs doivent être futurs')
             arrival = departure + timedelta(minutes=req.durationMinutes)
+            if departure == original:
+                trip_ids.append(template['id'])
+                continue
             available_bus(db, c.id, template['busId'], departure, arrival)
+            crew = {template.get(k) for k in ('driverId','conductorId')} - {None,''}
+            if template.get('driverId'): env['validate_crew'](db,c.id,template)
+            for other in rows(db,c.id,'ticket_trips'):
+                if other.get('status') in {'Annulé','Terminé','Clôturé','Arrivé'} or not crew.intersection({other.get('driverId'),other.get('conductorId')}): continue
+                a=legacy_trip_time(other['departureAt']); b=legacy_trip_time(other['expectedArrivalAt']) if other.get('expectedArrivalAt') else a+timedelta(minutes=int(other.get('durationMinutes') or 240))
+                if departure < b and a < arrival: raise HTTPException(409,'Équipage déjà affecté sur ce créneau')
             ident = str(uuid.uuid5(uuid.NAMESPACE_URL, c.id + ':' + req.id + ':' + day.isoformat()))
             allowed = ('routeId', 'busId', 'origin', 'destination', 'stops', 'boardingPoint', 'dropPoint',
-                       'fareSimple', 'fareVip', 'fareChildSimple', 'fareChildVip', 'cargoCapacityKg', 'cargoCapacityCount')
+                       'fareSimple', 'fareVip', 'fareChildSimple', 'fareChildVip', 'cargoCapacityKg', 'cargoCapacityCount','driverId','conductorId')
             trip = {k: template[k] for k in allowed if k in template}
             put(db, c.id, 'ticket_trips', {**trip, **stamp(u), 'id': ident, 'departureAt': departure.isoformat(),
                 'expectedArrivalAt': arrival.isoformat(), 'durationMinutes': req.durationMinutes,
@@ -379,11 +389,13 @@ def install(app, env):
             return
         channels = [ch for ch in ('sms', 'whatsapp') if (c.settings or {}).get('features', {}).get(ch)]
         phones = {t.get('phone') for t in rows(db, c.id, 'tickets') if t.get('tripId') == trip['id'] and active(t) and t.get('phone')}
+        template=(c.settings or {}).get('stageTemplate') or '{societe} : {depart} → {destination} · {etape}. {message}'
+        for key,value in {'societe':c.name,'depart':trip['origin'],'destination':trip['destination'],'etape':event['stage'],'message':event.get('message','')}.items(): template=template.replace('{'+key+'}',str(value or ''))
         for phone in phones:
             for channel in channels:
                 ident = hashlib.sha256((event['id'] + ':' + channel + ':' + phone).encode()).hexdigest()
                 put(db, c.id, 'stage_outbox', {'id': ident, **stamp(u), 'tripId': trip['id'], 'eventId': event['id'],
-                    'channel': channel, 'to': phone, 'message': f"{c.name} : {trip['origin']} → {trip['destination']} · {event['stage']}. {event.get('message', '')}",
+                    'channel': channel, 'to': phone, 'message': template,
                     'status': 'En attente', 'attempts': 0})
 
     env['queue_trip_notifications'] = queue_trip_notifications
