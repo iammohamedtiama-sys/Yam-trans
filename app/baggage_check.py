@@ -11,6 +11,7 @@ PROTECTED = {'En magasin', 'Sorti du magasin', 'Sorti de la gare'}
 class Check(BaseModel):
     code: str = Field(min_length=1, max_length=120)
     receiptCode: str = Field(default='', max_length=120)
+    tripId: str = Field(default='', max_length=120)
 
 def next_status(item, stage):
     status = item.get('status')
@@ -49,6 +50,7 @@ def install(app, env):
         if len(matches)!=1:
             raise HTTPException(404 if not matches else 409,'Bagage introuvable ou code non unique')
         row=matches[0];item=dict(row.payload)
+        if req.tripId and item.get('tripId')!=req.tripId:raise HTTPException(409,'Ce bagage ne figure pas sur le manifeste sélectionné')
         if u.role not in {'admin','company_admin','superuser'} and u.agency not in {item.get('destination'),'Toutes'}:
             raise HTTPException(403,'Le contrôle doit être réalisé dans l’agence de destination')
         status=next_status(item,stage);at=now().isoformat()
