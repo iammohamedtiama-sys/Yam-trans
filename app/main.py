@@ -1679,6 +1679,8 @@ install_operations(app, globals())
 install_extensions(app, globals())
 install_gps(app, globals())
 
+from .cashdesk import install as install_cashdesk
+install_cashdesk(app, globals())
 install_management(app, globals())
 install_baggage_checks(app, globals())
 install_permissions(app, globals())
