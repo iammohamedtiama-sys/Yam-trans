@@ -1,0 +1,32 @@
+name: Validation retours client 4.14
+on:
+  push:
+    branches: [feat/client-feedback-4.14]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m compileall -q app
+      - run: python -m pip install -r requirements.txt pytest httpx
+      - run: python -m pytest -q
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --check src/main.js && node --check src/extensions-ui.js
+      - run: npm ci
+      - run: npm run build
+      - run: npm run passenger:build
