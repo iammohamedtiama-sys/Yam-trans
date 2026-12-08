@@ -67,3 +67,19 @@ Le code de la branche contient également :
 Les listes précédentes sont historiques ; les points ci-dessus les actualisent. Les chantiers encore ouverts comprennent la confirmation des anciens billets manuels, les SMS anniversaire automatiques, le scan direct des passagers depuis tous les manifestes, les rapports de caisse et la paie optionnelle, l'ergonomie complète du calendrier, les rations affectées au voyage, la fidélité voyageurs, recharge/paiement au guichet et carte physique NFC/QR avec PIN, rapprochement comptable et remboursement du portefeuille, GPS matériel, tests d'impression et d'installation Android/Windows. Les builds natifs et le déploiement VPS ne sont pas inclus dans cette mise à jour de branches.
 
 Validation observée : GitHub Actions société run 48178949702 réussi ; serveur/frontend/voyageurs run 48178685338 réussi (incluant les tests portefeuille et bagages). La nouvelle suite après ajout du contrôle courrier est lancée, résultat à vérifier. Les tests utilisent un prestataire de paiement simulé, pas une transaction bancaire réelle. Les versions stables et la production sont inchangées.
+
+
+## Deuxième passe — demandes restantes et administration marchande
+
+- Confirmation distincte des billets papier déjà réglés : contrôle de la souche, siège atomique, référence unique, aucun nouvel encaissement. Reprogrammation du billet payé séparée.
+- Anniversaires : planification serveur, heure, texte et variables, consentement et dédoublonnage par date/téléphone ; fournisseur SMS à configurer et activer.
+- Caisse Tickets : arrêté par agent, agence et date, détail par mode, recettes/dépenses, écart et référence du versement. Les paiements prépayés et les billets papier ne sont pas de nouveaux encaissements.
+- Paie optionnelle, calendrier récurrent jusqu'à 366 jours, vérification bus/équipage, rations chauffeur/hôtesse/apprenti et frais de route rattachés au voyage avec bénéficiaire.
+- YengaPay : Administration > Paiements en ligne, Group ID, Project ID, clé API, environnement sandbox/production, test de connexion et activation. Clé chiffrée côté serveur (YENGAPAY_CONFIG_KEY stable, au moins 24 caractères, ou secret serveur stable existant). Clés jamais remises au client. Les commandes gardent leur version marchande. Ne pas changer le secret de chiffrement sans migration.
+- YAM PASS : carte virtuelle QR, PIN à six chiffres, association de l'identifiant physique NFC, blocage carte, recharge guichet et achat. Pilote uniquement sandbox, YAMPASS_ENABLE=1 et option société. Lecteur clavier HID/QR ; intégration NFC native et matériel réel à valider.
+- Fidélité voyageurs : paramètres distincts du carnet et du solde YAM PASS, acquisition en ligne, conversion points/crédit et achat sur crédit. Ne pas activer en réel avant validation des remboursements, rapprochement comptable et éventuel rattachement des historiques.
+- Manifestes : contrôle unitaire des bagages et passagers directement dans le manifeste sélectionné, vérification serveur de l'appartenance. Modèle de messages par étape personnalisable.
+
+## Points de validation avant livraison en production
+
+Ces changements sont sur la branche de développement, non déployés. Aucune transaction réelle, aucun essai sur lecteur NFC, imprimante thermique ou balise GPS physique. Le modèle/protocole GPS du client manque. La lecture native NFC Android/Windows dépend du matériel. La migration des anciens points guichet vers les comptes voyageurs et le rapprochement des remboursements restent à traiter. Les APK et installateurs Windows de cette révision ne sont pas annoncés comme livrés. Vérifier les derniers workflows GitHub avant fusion/déploiement.
