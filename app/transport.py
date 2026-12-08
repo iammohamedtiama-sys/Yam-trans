@@ -107,6 +107,13 @@ class ConfirmRequest(BaseModel):
     reservationId: str = ""
 
 
+class ManualTicketRequest(SeatRequest):
+    reference:str=Field(min_length=2,max_length=80,pattern=r'^[A-Za-z0-9 ._/-]+$')
+    passengerName:str=Field(min_length=2,max_length=160)
+    phone:str=Field(min_length=5,max_length=40)
+    reason:str=Field(min_length=3,max_length=500)
+    proofConfirmed:bool
+
 class BatchRequest(BaseModel):
     tickets: list[dict] = Field(min_length=1, max_length=20)
     bookingId: str = Field(min_length=1, max_length=120)
@@ -396,6 +403,8 @@ def install(app, env):
 
     def issue_ticket(req, c, u, db):
         t = dict(req.ticket)
+        for k in ('manualReference','manualPaid','manualConfirmedBy','manualConfirmedAt'):t.pop(k,None)
+        if t.get('paymentMethod')=='Billet manuel':raise HTTPException(422,'Utilisez la confirmation dédiée des billets manuels')
         if t.get('paymentMethod')=='YAM PASS' and not str(u.id).startswith('passenger:'):
             raise HTTPException(403,'Le paiement YAM PASS doit être débité par le portefeuille serveur')
         if any(not str(t.get(k) or "").strip() for k in ("id","tripId","seat","passengerName","phone")):
@@ -539,6 +548,28 @@ def install(app, env):
         db.commit()
         return result
 
+    @app.post('/api/v2/transport/manual-ticket')
+    def manual_ticket(req:ManualTicketRequest,token=Depends(auth),db=Depends(session)):
+        from .permissions import allowed
+        import hashlib
+        c,u=access(db,token,'sales',True)
+        if not allowed(u,'tickets.sell') or not req.proofConfirmed:raise HTTPException(403,'Vérifiez le billet original avant confirmation')
+        ref=''.join(req.reference.upper().split())
+        ident='manual-'+hashlib.sha256(ref.encode()).hexdigest()
+        existing=db.get(Entity,{'company_id':c.id,'entity_type':'tickets','entity_id':ident})
+        if existing:
+            old=existing.payload
+            if old.get('tripId')==req.tripId and str(old.get('seat'))==req.seat and old.get('passengerName')==req.passengerName and old.get('phone')==req.phone:return {'ticket':old}
+            raise HTTPException(409,'Ce billet manuel a déjà été confirmé')
+        candidate=req.model_dump();trip=validate_seat(db,c.id,candidate)
+        bus=get(db,c.id,'ticket_buses',trip['busId'])
+        seat=next(x for x in bus_seats(bus) if str(x['label'])==req.seat)
+        route_row=db.get(Entity,{'company_id':c.id,'entity_type':'ticket_routes','entity_id':str(trip.get('routeId') or '')})
+        fare=route_fare(route_row.payload if route_row and not route_row.deleted else {},trip,candidate,seat['class'])
+        if fare is None:raise HTTPException(422,'Tarif non configuré')
+        t={'id':ident,'pnr':'MAN-'+ident[-18:].upper(),'tripId':req.tripId,'seat':req.seat,'boardingPoint':candidate['boardingPoint'],'dropPoint':candidate['dropPoint'],'passengerName':req.passengerName,'phone':req.phone,'fare':fare,'paid':0,'balance':0,'discount':0,'seatClass':seat['class'],'busLabel':bus.get('name',''),'paymentMethod':'Billet manuel','manualReference':ref,'manualPaid':fare,'manualConfirmedBy':u.id,'manualConfirmedAt':now().isoformat(),'manualProofNote':req.reason,'createdBy':u.id,'createdByName':u.name,'agency':u.agency,'status':'Confirmé','boarded':False,'noShow':False,'origin':trip['origin'],'destination':trip['destination'],'departureAt':trip['departureAt'],'createdAt':now().isoformat(),'confirmationSource':'server'}
+        t=put(db,c.id,'tickets',t);audit(db,c,u,'Billet manuel confirmé sans encaissement',ref);db.commit();return {'ticket':t}
+
     @app.post("/api/v2/transport/tickets/{ticket_id}/board")
     def board_ticket(ticket_id: str, req: BoardingRequest, token=Depends(auth), db=Depends(session)):
         c,u=access(db,token,"boarding",True)
@@ -611,7 +642,7 @@ def install(app, env):
         t = get(db,c.id,"tickets",ticket_id)
         if not active(t) or t.get("boarded"):
             raise HTTPException(409,"Billet annulé, remboursé ou déjà embarqué")
-        if t.get('paymentMethod')=='YAM PASS':raise HTTPException(409,'Remboursement YAM PASS non disponible dans ce pilote')
+        if t.get('paymentMethod') in {'YAM PASS','Billet manuel'}:raise HTTPException(409,'Remboursement hors encaissement guichet : régularisation dédiée requise')
         if req.amount > float(t.get("paid") or 0):
             raise HTTPException(422,"Le remboursement dépasse le montant encaissé")
         r = put(db,c.id,"ticket_refunds",{"ticketId":ticket_id,"pnr":t.get("pnr"),"tripId":t.get("tripId"),"amount":req.amount,"reason":req.reason,"status":"Validé","paymentMethod":t.get("paymentMethod"),"agency":u.agency,"createdBy":u.id,"createdByName":u.name,"createdAt":now().isoformat()})
