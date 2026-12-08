@@ -51,3 +51,19 @@ Base : guichet Android/Windows 4.13.0, serveur 4.13.0, voyageurs 1.1.0. Branche 
 
 ## Validation
 Les cases cochées signifient « code modifié », pas « testé sur appareil réel ». Vérifier les deux plateformes société et le web, puis les voyageurs après intégration du portefeuille. Préserver les branches de versions antérieures et les données de production. Les builds préliminaires ne doivent pas être distribués comme version finale.
+
+## Point de mise à jour — suite de l'intégration
+
+Le code de la branche contient également :
+- scan de pièce pour proposer le nom de l'expéditeur Courrier (sans joindre la photo au dossier) ;
+- réservation via API serveur, expiration automatique des places impayées à H-2, accès direct à la conversion de réservation en billet ;
+- sélection de passagers pour SMS groupés avec variable {nom} et contrôle de permission ;
+- réception bagage côté serveur, entrée magasin pour non accompagnés, sortie magasin et sortie gare distinctes, rôles magasinier/retrait/vigile, contrôle de l'agence et des codes ;
+- réception individuelle du courrier sur bordereau et clôture uniquement après contrôle des dossiers ; un dossier peut contenir plusieurs pièces sous le même code, dont le contrôle physique est demandé à l'agent ;
+- reprogrammation gratuite d'un billet payé et manqué, conservation du tronçon et de la classe, disponibilité serveur, historique ; actualisation du voyage dans l'espace voyageurs ;
+- pilote YAM PASS côté voyageurs : registre des mouvements, recharge YengaPay vérifiée, solde, historique, achat atomique de billet avec mot de passe ; désactivé par défaut, exclusivement sandbox et avec l'option société yamPass et YAMPASS_ENABLE=1. Plafond test 50 000 par recharge / 200 000 par portefeuille incluant les recharges en attente. Aucun retrait d'argent ni remboursement automatique. Ne pas activer en production.
+- tests automatisés supplémentaires : droits et transitions bagages, non-régression des contrôles, isolation portefeuille et opérations idempotentes, réception du courrier.
+
+Les listes précédentes sont historiques ; les points ci-dessus les actualisent. Les chantiers encore ouverts comprennent la confirmation des anciens billets manuels, les SMS anniversaire automatiques, le scan direct des passagers depuis tous les manifestes, les rapports de caisse et la paie optionnelle, l'ergonomie complète du calendrier, les rations affectées au voyage, la fidélité voyageurs, recharge/paiement au guichet et carte physique NFC/QR avec PIN, rapprochement comptable et remboursement du portefeuille, GPS matériel, tests d'impression et d'installation Android/Windows. Les builds natifs et le déploiement VPS ne sont pas inclus dans cette mise à jour de branches.
+
+Validation observée : GitHub Actions société run 48178949702 réussi ; serveur/frontend/voyageurs run 48178685338 réussi (incluant les tests portefeuille et bagages). La nouvelle suite après ajout du contrôle courrier est lancée, résultat à vérifier. Les tests utilisent un prestataire de paiement simulé, pas une transaction bancaire réelle. Les versions stables et la production sont inchangées.
