@@ -65,3 +65,12 @@ def install(app,env):
         c,u=access(db,token)
         with yengapay.merchant_scope(merchant(db,E,c)):yengapay.test_connection()
         return {'ok':True,'message':'Projet YengaPay accessible ; aucune transaction créée'}
+
+    @app.put('/api/v2/admin/yengapay/wallet-pilot')
+    def wallet_option(enabled:bool,token=Depends(auth),db=Depends(session)):
+        c,u=access(db,token,True)
+        if enabled:
+            with yengapay.merchant_scope(merchant(db,E,c)):
+                if os.getenv('YAMPASS_ENABLE')!='1' or yengapay.mode()!='sandbox' or not yengapay.configured() or ((c.settings or {}).get('yengaMerchantRef') and not (c.settings or {}).get('yengaEnabled')):
+                    raise HTTPException(422,'Le pilote requiert un compte sandbox actif et YAMPASS_ENABLE=1 sur le serveur')
+        c.settings={**(c.settings or {}),'features':{**(c.settings or {}).get('features',{}),'yamPass':enabled}};db.commit();return {'enabled':enabled}
