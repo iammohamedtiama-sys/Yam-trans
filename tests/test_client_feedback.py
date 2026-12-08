@@ -69,3 +69,43 @@ def test_courier_manifest_requires_individual_receipt(setup):
     assert client.post(base+'/receive',headers=h,json={'code':'ABSENT'}).status_code==404
     assert client.post(base+'/receive',headers=h,json={'code':'OUA-001'}).json()['status']=='Arrivé à destination'
     assert client.post(base+'/close-receipt',headers=h).json()['arrivedAt']
+
+
+def test_manual_ticket_no_second_payment(setup):
+    h,cid,_=setup
+    body={'reference':'PAPER-0123','tripId':'trip','seat':'A1','boardingPoint':'Ouaga','dropPoint':'Bobo','passengerName':'Voyageur','phone':'+22670000001','reason':'Souche contrôlée','proofConfirmed':True}
+    a=post(h,'/manual-ticket',body)
+    assert a.status_code==200,a.text
+    t=a.json()['ticket']
+    assert t['paid']==0 and t['balance']==0 and t['manualPaid']==5000
+    assert post(h,'/manual-ticket',body).json()['ticket']['id']==t['id']
+    assert post(h,'/manual-ticket',{**body,'seat':'A2'}).status_code==409
+    report=client.get('/api/v2/management/cashdesk',headers=h,params={'day':t['createdAt'][:10],'agentId':t['createdBy'],'agency':t['agency']})
+    assert report.status_code==200,report.text
+    assert report.json()['expectedCash']==0
+
+def test_virtual_card_and_counter_pin(setup,payment,monkeypatch):
+    h=register()
+    monkeypatch.setenv('YAMPASS_ENABLE','1')
+    monkeypatch.setenv('YENGAPAY_BASE_URL','https://api.sandbox.yengapay.com/api/v1')
+    with m.SessionLocal() as db:
+        c=db.get(m.Company,setup[1]);c.settings={**c.settings,'features':{**c.settings.get('features',{}),'yamPass':True}};db.commit()
+    base='/api/v2/passenger/wallet/card'
+    r=client.post(base,headers=h,json={'password':'Strong-pass-123','pin':'123456'})
+    assert r.status_code==200,r.text
+    assert 'pinHash' not in r.text and 'pinSalt' not in r.text
+    pair=client.post(base+'/pair',headers=h).json()['card']['pairingCode']
+    counter='/api/v2/passenger-admin/wallet'
+    admin=setup[0]
+    assert client.post(counter+'/link',headers=admin,json={'pairingCode':pair,'tag':'ABC12345'}).status_code==200
+    assert client.post(counter+'/lookup',headers=admin,json={'cardCode':'ABC12345','pin':'123457'}).status_code==403
+    top={'cardCode':'ABC12345','pin':'123456','id':'counter-test-00001','amount':5000,'paymentMethod':'Espèces','reference':'REC-001'}
+    for _ in range(2):
+        r=client.post(counter+'/topup',headers=admin,json=top)
+        assert r.status_code==200,r.text
+        assert r.json()['balance']==5000
+    r=client.post(counter+'/book',headers=admin,json={**booking('counter-order-00001'),'cardCode':'ABC12345','pin':'123456'})
+    assert r.status_code==200,r.text
+    assert client.get('/api/v2/passenger/wallet',headers=h).json()['balance']==0
+    assert client.post(base+'/block',headers=h).status_code==200
+    assert client.post(counter+'/lookup',headers=admin,json={'cardCode':'ABC12345','pin':'123456'}).status_code in (403,404,409)
