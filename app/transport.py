@@ -178,6 +178,8 @@ class ExpenseRequest(BaseModel):
     amount: float = Field(gt=0, allow_inf_nan=False)
     reason: str = Field(min_length=3, max_length=500)
     paymentMethod: str = "Espèces"
+    category: str = Field(default='Voyage', max_length=60)
+    beneficiaryId: str = Field(default='', max_length=100)
 
 
 class ManifestRequest(BaseModel):
@@ -344,8 +346,15 @@ def install(app, env):
     @app.post("/api/v2/transport/trips/{trip_id}/expenses")
     def expense(trip_id: str, req: ExpenseRequest, token=Depends(auth), db=Depends(session)):
         c,u=access(db,token,"reports",True)
-        get(db,c.id,"ticket_trips",trip_id)
-        result=put(db,c.id,"expenses",{**req.model_dump(),"tripId":trip_id,"description":req.reason,"label":req.reason,"category":"Voyage","createdAt":now().isoformat(),"createdBy":u.id,"agency":u.agency})
+        tr=get(db,c.id,"ticket_trips",trip_id)
+        if req.category not in {'Voyage','Ration chauffeur','Ration hôtesse / convoyeur','Ration apprenti','Frais de route','Péage'}: raise HTTPException(422,'Catégorie inconnue')
+        beneficiary=None
+        if req.beneficiaryId:
+            beneficiary=db.get(User,req.beneficiaryId)
+            if not beneficiary or beneficiary.company_id!=c.id or not beneficiary.active: raise HTTPException(422,'Bénéficiaire actif de la société requis')
+        expected={'Ration chauffeur':tr.get('driverId'),'Ration hôtesse / convoyeur':tr.get('conductorId')}
+        if req.category.startswith('Ration') and (not beneficiary or (req.category in expected and beneficiary.id!=expected[req.category])): raise HTTPException(422,'Sélectionnez le bénéficiaire affecté au départ')
+        result=put(db,c.id,"expenses",{**req.model_dump(),"beneficiaryName":beneficiary.name if beneficiary else '',"tripId":trip_id,"description":req.reason,"label":req.reason,"createdAt":now().isoformat(),"createdBy":u.id,"agency":u.agency})
         audit(db,c,u,"Dépense du départ",trip_id)
         db.commit()
         return result
