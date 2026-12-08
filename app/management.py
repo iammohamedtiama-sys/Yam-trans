@@ -65,6 +65,7 @@ def install(app,env):
     def access(db,token,action,write=False):
         if write:lock_company(db,C,token.get('cid'))
         c,u=env['resolve_company_user'](token,db)
+        if action.startswith('payroll.') and (c.settings or {}).get('payrollEnabled',True) is False:raise HTTPException(403,'Le module Paie est désactivé pour cette société')
         if not allowed(u,action):raise HTTPException(403,'Action non autorisée : '+CATALOG[action]['label'])
         return c,u
     def rows(db,cid,kind):return [dict(r.payload) for r in db.scalars(select(E).where(E.company_id==cid,E.entity_type==kind,E.deleted.is_(False))).all()]
@@ -94,6 +95,9 @@ def install(app,env):
     @app.put('/api/v2/management/thresholds')
     def settings(req:Thresholds,token=Depends(auth),db=Depends(session)):
         c,u=access(db,token,'insights.configure',True);c.settings={**(c.settings or {}),'managementThresholds':req.model_dump(),'crewRestHours':req.restHours,'crewWeeklyTrips':req.weeklyTrips};audit(db,c,u,'Seuils de gestion modifiés','');db.commit();return req.model_dump()
+    @app.put('/api/v2/management/payroll-option')
+    def payroll_option(enabled:bool,token=Depends(auth),db=Depends(session)):
+        c,u=access(db,token,'settings.manage',True);c.settings={**(c.settings or {}),'payrollEnabled':enabled};audit(db,c,u,'Option paie modifiée',str(enabled));db.commit();return {'enabled':enabled}
     @app.get('/api/v2/management/payroll')
     def salaries(token=Depends(auth),db=Depends(session)):
         c,u=access(db,token,'payroll.view');return {'contracts':rows(db,c.id,'staff_contracts'),'payroll':rows(db,c.id,'payroll')}
