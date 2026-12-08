@@ -378,6 +378,7 @@ def user_public(u: AppUser) -> dict[str, Any]:
 
 def company_public(c: Company, include_logo: bool = True, include_secrets: bool = False) -> dict[str, Any]:
     settings = dict(c.settings or {})
+    settings.pop("yengaMerchantRef",None)
     settings.setdefault("modules", {"courier": True, "tickets": False})
     settings.setdefault("features", {"sms": False, "whatsapp": False})
     if not include_secrets and settings.get("messaging"):
@@ -1679,6 +1680,8 @@ install_management(app, globals())
 install_baggage_checks(app, globals())
 install_permissions(app, globals())
 
+from .merchant_config import install as install_merchant_config
+install_merchant_config(app, globals())
 install_passenger(app, globals())
 
 PASSENGER_WEB_DIR=os.getenv("PASSENGER_WEB_DIR",os.path.join(os.path.dirname(WEBAPP_DIR),"voyageurs"))
