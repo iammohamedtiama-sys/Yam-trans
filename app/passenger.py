@@ -40,6 +40,37 @@ class WalletTopup(BaseModel):
 class WalletBooking(Booking):
     password:str=Field(min_length=10,max_length=200)
 
+class CardSetup(BaseModel):
+    password:str=Field(min_length=10,max_length=200)
+    pin:str=Field(pattern=r'^\d{6}$')
+
+class CardLink(BaseModel):
+    pairingCode:str=Field(min_length=16,max_length=100)
+    tag:str=Field(min_length=4,max_length=100,pattern=r'^[A-Za-z0-9:_-]+$')
+
+class CardProof(BaseModel):
+    cardCode:str=Field(min_length=4,max_length=100)
+    pin:str=Field(pattern=r'^\d{6}$')
+
+class CounterTopup(CardProof):
+    id:str=Field(pattern=r'^[a-zA-Z0-9-]{16,80}$')
+    amount:int=Field(ge=100,le=50000,strict=True)
+    paymentMethod:Literal['Espèces','Mobile Money']
+    reference:str=Field(min_length=3,max_length=100)
+
+class CounterWalletBooking(Booking,CardProof):
+    pass
+
+class LoyaltySettings(BaseModel):
+    enabled:bool=False
+    pointsPer1000:int=Field(default=1,ge=0,le=1000)
+    valuePerPoint:int=Field(default=10,ge=1,le=1000)
+
+class LoyaltyRedeem(BaseModel):
+    id:str=Field(pattern=r'^[a-zA-Z0-9-]{16,80}$')
+    points:int=Field(gt=0,le=1000000,strict=True)
+    password:str=Field(min_length=10,max_length=200)
+
 class Traveller(BaseModel):
     id:str=Field(pattern=r'^[a-zA-Z0-9-]{8,80}$')
     name:str=Field(min_length=2,max_length=120)
@@ -115,6 +146,38 @@ def install(app,env):
             put(db,c.id,'passenger_login_limits',{'id':key,'failures':(limit['failures'] if limit['until']>now().isoformat() else 0)+1,'until':(now()+timedelta(minutes=15)).isoformat()})
             db.commit();raise HTTPException(403,'Mot de passe incorrect')
         put(db,c.id,'passenger_login_limits',{'id':key,'failures':0,'until':now().isoformat()})
+    def loyalty_policy(c):return LoyaltySettings.model_validate((c.settings or {}).get('passengerLoyalty') or {})
+    def loyalty_state(db,c,a):
+        entries=[x for x in rows(db,c.id,'passenger_loyalty_entries') if x.get('accountId')==a['id']]
+        return {'points':sum(x.get('pointsDelta',0) for x in entries),'credit':sum(x.get('creditDelta',0) for x in entries),'policy':loyalty_policy(c).model_dump(),'entries':sorted(entries,key=lambda x:x['createdAt'],reverse=True)[:100]}
+    def loyalty_earn(db,c,a,order):
+        cfg=loyalty_policy(c)
+        if not cfg.enabled or not order.get('ticketId') or order.get('loyaltyPayment'):return
+        points=int(order['amount']*cfg.pointsPer1000//1000);ident='earn-'+order['id']
+        if not points or db.get(Entity,{'company_id':c.id,'entity_type':'passenger_loyalty_entries','entity_id':ident}):return
+        put(db,c.id,'passenger_loyalty_entries',{'id':ident,'accountId':a['id'],'pointsDelta':points,'creditDelta':0,'kind':'Voyage payé','reference':order['pnr'],'createdAt':now().isoformat()})
+    def card_for(db,c,a):
+        return next((x for x in rows(db,c.id,'passenger_wallet_cards') if x.get('accountId')==a['id'] and x.get('active')),None)
+    def card_public(card):
+        return {k:card.get(k) for k in ('code','active','tagLinked','createdAt','pairingCode','pairingExpiresAt')} if card else None
+    def staff_card_account(db,c,req):
+        code=req.cardCode.strip().upper()
+        card=next((x for x in rows(db,c.id,'passenger_wallet_cards') if x.get('active') and code in {x.get('code'),x.get('tag')}),None)
+        if not card:raise HTTPException(404,'Carte introuvable ou bloquée')
+        ident='pin-'+card['id']
+        try:limit=get(db,c.id,'passenger_login_limits',ident)
+        except HTTPException:limit={'id':ident,'failures':0,'until':now().isoformat()}
+        if limit['until']>now().isoformat() and limit['failures']>=5:raise HTTPException(429,'Carte temporairement bloquée après cinq tentatives')
+        digest=hashlib.pbkdf2_hmac('sha256',req.pin.encode(),card['pinSalt'].encode(),210000).hex()
+        if not hmac.compare_digest(digest,card['pinHash']):
+            put(db,c.id,'passenger_login_limits',{'id':ident,'failures':(limit['failures'] if limit['until']>now().isoformat() else 0)+1,'until':(now()+timedelta(minutes=15)).isoformat()});db.commit();raise HTTPException(403,'Code PIN incorrect')
+        put(db,c.id,'passenger_login_limits',{'id':ident,'failures':0,'until':now().isoformat()})
+        return get(db,c.id,'passenger_accounts',card['accountId'])
+    def wallet_staff(db,token):
+        from .permissions import allowed
+        lock_company(db,Company,token.get('cid'));c,u=env['resolve_company_user'](token,db);require_wallet(c,db)
+        if not allowed(u,'tickets.payment'):raise HTTPException(403,'Droits de paiement Tickets requis')
+        return c,u
     def profile(a):return {k:a.get(k,'') for k in ('id','name','email','phone')}
     def account(db,c,authorization):
         raw=authorization.removeprefix('Bearer ')
@@ -175,7 +238,7 @@ def install(app,env):
             out=env['agency_public_info'](db,c.id,agency.get('name',''))
             phone=str(agency.get('phone') or c.phone or '')
             agencies.append({k:out.get(k,'') for k in ('name','city','address','pickupDirections','mapsUrl')}|{'id':agency['id'],'phone':phone})
-        return {'version':'1.1.0','company':c.name,'phone':c.phone,'cities':sorted(cities),'routes':list(routes.values())[:12],'agencies':agencies,'paymentEnabled':payment_enabled(db,c),'walletEnabled':wallet_enabled(c,db),'currency':'XOF'}
+        return {'version':'1.1.0','company':c.name,'phone':c.phone,'cities':sorted(cities),'routes':list(routes.values())[:12],'agencies':agencies,'paymentEnabled':payment_enabled(db,c),'walletEnabled':wallet_enabled(c,db),'loyaltyEnabled':loyalty_policy(c).enabled,'currency':'XOF'}
     def safe_stops(tr):
         try:return journey_stops(tr)
         except HTTPException:return []
@@ -223,6 +286,90 @@ def install(app,env):
     def logout(authorization:str=Header(default=''),db=Depends(session)):
         c=company(db,True);account(db,c,authorization);key=hashlib.sha256(authorization.removeprefix('Bearer ').encode()).hexdigest();s=get(db,c.id,'passenger_sessions',key);put(db,c.id,'passenger_sessions',{**s,'revoked':True});db.commit();return {'ok':True}
 
+    @app.get('/api/v2/passenger/wallet/card')
+    def read_card(authorization:str=Header(default=''),db=Depends(session)):
+        c=company(db);a=account(db,c,authorization);require_wallet(c,db);return {'card':card_public(card_for(db,c,a))}
+    @app.post('/api/v2/passenger/wallet/card')
+    def create_card(req:CardSetup,authorization:str=Header(default=''),db=Depends(session)):
+        c=company(db,True);a=account(db,c,authorization);require_wallet(c,db);wallet_password(db,c,a,req.password)
+        existing=card_for(db,c,a)
+        if existing:raise HTTPException(409,'Bloquez votre ancienne carte avant d’en créer une autre')
+        salt=secrets.token_hex(16);ident=str(uuid.uuid4())
+        card=put(db,c.id,'passenger_wallet_cards',{'id':ident,'accountId':a['id'],'code':'YP-'+secrets.token_hex(10).upper(),'active':True,'tagLinked':False,'pinSalt':salt,'pinHash':hashlib.pbkdf2_hmac('sha256',req.pin.encode(),salt.encode(),210000).hex(),'createdAt':now().isoformat()})
+        db.commit();return {'card':card_public(card)}
+    @app.post('/api/v2/passenger/wallet/card/pair')
+    def pair_card(authorization:str=Header(default=''),db=Depends(session)):
+        c=company(db,True);a=account(db,c,authorization);require_wallet(c,db);card=card_for(db,c,a)
+        if not card or card.get('tagLinked'):raise HTTPException(409,'Carte virtuelle active non associée requise')
+        card=put(db,c.id,'passenger_wallet_cards',{**card,'pairingCode':secrets.token_urlsafe(24),'pairingExpiresAt':(now()+timedelta(minutes=10)).isoformat()});db.commit();return {'card':card_public(card)}
+    @app.post('/api/v2/passenger/wallet/card/block')
+    def block_card(authorization:str=Header(default=''),db=Depends(session)):
+        c=company(db,True);a=account(db,c,authorization);require_wallet(c,db);card=card_for(db,c,a)
+        if card:put(db,c.id,'passenger_wallet_cards',{**card,'active':False,'pairingCode':'','blockedAt':now().isoformat()})
+        db.commit();return {'card':None}
+    @app.post('/api/v2/passenger-admin/wallet/link')
+    def link_card(req:CardLink,token=Depends(env['read_token']),db=Depends(session)):
+        c,u=wallet_staff(db,token);tag=req.tag.strip().upper()
+        if tag.startswith('YP-'):raise HTTPException(422,'Identifiant physique invalide')
+        card=next((x for x in rows(db,c.id,'passenger_wallet_cards') if x.get('active') and not x.get('tagLinked') and x.get('pairingCode')==req.pairingCode and str(x.get('pairingExpiresAt',''))>now().isoformat()),None)
+        if not card:raise HTTPException(409,'Code d’association expiré ou invalide')
+        if any(x.get('tag')==tag for x in rows(db,c.id,'passenger_wallet_cards')):raise HTTPException(409,'Cette carte physique a déjà été attribuée')
+        put(db,c.id,'passenger_wallet_cards',{**card,'tag':tag,'tagLinked':True,'pairingCode':'','linkedBy':u.id,'linkedAt':now().isoformat()});db.commit();return {'ok':True}
+    @app.post('/api/v2/passenger-admin/wallet/lookup')
+    def counter_lookup(req:CardProof,token=Depends(env['read_token']),db=Depends(session)):
+        c,u=wallet_staff(db,token);a=staff_card_account(db,c,req);db.commit();return {'name':a['name'],'phone':a['phone'],'balance':wallet_view(db,c,a)['balance']}
+    @app.post('/api/v2/passenger-admin/wallet/topup')
+    def counter_topup(req:CounterTopup,token=Depends(env['read_token']),db=Depends(session)):
+        c,u=wallet_staff(db,token);a=staff_card_account(db,c,req);ident='cash-'+req.id
+        old=db.get(Entity,{'company_id':c.id,'entity_type':'passenger_wallet_cash_topups','entity_id':ident})
+        if old:
+            if old.payload.get('accountId')!=a['id'] or old.payload.get('amount')!=req.amount or old.payload.get('paymentMethod')!=req.paymentMethod or old.payload.get('reference')!=req.reference:raise HTTPException(409,'Référence utilisée')
+            db.commit();return {'balance':wallet_view(db,c,a)['balance'],'id':ident}
+        if any(x.get('reference')==req.reference and x.get('paymentMethod')==req.paymentMethod for x in rows(db,c.id,'passenger_wallet_cash_topups')):raise HTTPException(409,'Référence de versement déjà utilisée')
+        pending=sum(x['amount'] for x in rows(db,c.id,'passenger_wallet_topups') if x.get('accountId')==a['id'] and x.get('status')!='Créditée')
+        if wallet_view(db,c,a)['balance']+pending+req.amount>200000:raise HTTPException(409,'Plafond du portefeuille test atteint')
+        at=now().isoformat();put(db,c.id,'passenger_wallet_entries',{'id':ident,'accountId':a['id'],'delta':req.amount,'kind':'Recharge guichet (test)','reference':req.reference,'createdAt':at})
+        put(db,c.id,'passenger_wallet_cash_topups',{'id':ident,'accountId':a['id'],'amount':req.amount,'paymentMethod':req.paymentMethod,'reference':req.reference,'status':'Créditée','createdBy':u.id,'agency':u.agency,'createdAt':at});db.commit();return {'balance':wallet_view(db,c,a)['balance'],'id':ident}
+    @app.post('/api/v2/passenger-admin/wallet/book')
+    def counter_book(req:CounterWalletBooking,token=Depends(env['read_token']),db=Depends(session)):
+        from .permissions import allowed
+        c,u=wallet_staff(db,token)
+        if not allowed(u,'tickets.sell'):raise HTTPException(403,'Droits de vente requis')
+        a=staff_card_account(db,c,req)
+        return spend_credit(db,c,a,req,u,'YAM PASS')
+    @app.get('/api/v2/passenger/loyalty')
+    def loyalty(authorization:str=Header(default=''),db=Depends(session)):
+        c=company(db);a=account(db,c,authorization);return loyalty_state(db,c,a)
+    @app.post('/api/v2/passenger/loyalty/redeem')
+    def redeem(req:LoyaltyRedeem,authorization:str=Header(default=''),db=Depends(session)):
+        c=company(db,True);a=account(db,c,authorization);cfg=loyalty_policy(c)
+        if not cfg.enabled:raise HTTPException(403,'Programme fidélité désactivé')
+        wallet_password(db,c,a,req.password);ident='redeem-'+req.id
+        existing=db.get(Entity,{'company_id':c.id,'entity_type':'passenger_loyalty_entries','entity_id':ident})
+        if existing:
+            if existing.payload.get('accountId')!=a['id'] or existing.payload.get('pointsDelta')!=-req.points:raise HTTPException(409,'Référence utilisée')
+            db.commit();return loyalty_state(db,c,a)
+        if loyalty_state(db,c,a)['points']<req.points:raise HTTPException(409,'Points insuffisants')
+        put(db,c.id,'passenger_loyalty_entries',{'id':ident,'accountId':a['id'],'pointsDelta':-req.points,'creditDelta':req.points*cfg.valuePerPoint,'kind':'Conversion en crédit transport','createdAt':now().isoformat()});db.commit();return loyalty_state(db,c,a)
+    @app.post('/api/v2/passenger/loyalty/book')
+    def loyalty_book(req:WalletBooking,authorization:str=Header(default=''),db=Depends(session)):
+        c=company(db,True);a=account(db,c,authorization)
+        if not loyalty_policy(c).enabled:raise HTTPException(403,'Programme fidélité désactivé')
+        wallet_password(db,c,a,req.password);actor=SimpleNamespace(id='passenger:'+a['id'],name=a['name'],agency='Vente en ligne',role='online_sales',modules={})
+        return spend_credit(db,c,a,req,actor,'Fidélité')
+    @app.get('/api/v2/passenger-admin/loyalty-settings')
+    def get_loyalty_settings(token=Depends(env['read_token']),db=Depends(session)):
+        from .permissions import allowed
+        c,u=env['resolve_company_user'](token,db)
+        if not allowed(u,'settings.manage'):raise HTTPException(403,'Droits administrateur requis')
+        return loyalty_policy(c).model_dump()
+    @app.put('/api/v2/passenger-admin/loyalty-settings')
+    def set_loyalty_settings(req:LoyaltySettings,token=Depends(env['read_token']),db=Depends(session)):
+        from .permissions import allowed
+        lock_company(db,Company,token.get('cid'));c,u=env['resolve_company_user'](token,db)
+        if not allowed(u,'settings.manage'):raise HTTPException(403,'Droits administrateur requis')
+        if req.pointsPer1000*req.valuePerPoint>1000:raise HTTPException(422,'La récompense ne peut dépasser le montant payé')
+        c.settings={**(c.settings or {}),'passengerLoyalty':req.model_dump()};db.commit();return req.model_dump()
     @app.get('/api/v2/passenger/wallet')
     def wallet(authorization:str=Header(default=''),db=Depends(session)):
         c=company(db);a=account(db,c,authorization);require_wallet(c,db);return wallet_view(db,c,a)
@@ -263,29 +410,33 @@ def install(app,env):
             put(db,c.id,'passenger_wallet_topups',{**o,'status':'Créditée','checkoutUrl':'','creditedAt':now().isoformat()})
         db.commit();return wallet_view(db,c,a)
 
-    @app.post('/api/v2/passenger/wallet/book')
-    def wallet_book(req:WalletBooking,authorization:str=Header(default=''),db=Depends(session)):
-        c=company(db,True);a=account(db,c,authorization);require_wallet(c,db)
+    def spend_credit(db,c,a,req,actor,method):
         try:existing=get(db,c.id,'passenger_orders',req.id)
         except HTTPException:existing=None
         if existing:
-            if existing['accountId']!=a['id'] or existing.get('walletPayment') is not True:raise HTTPException(409,'Référence déjà utilisée')
-            return public_order(db,c,existing)
-        wallet_password(db,c,a,req.password)
-        tr=get(db,c.id,'ticket_trips',req.tripId);payload=req.model_dump(exclude={'password'})
+            if existing['accountId']!=a['id'] or existing.get('walletPayment')!=(method=='YAM PASS') or existing.get('loyaltyPayment')!=(method=='Fidélité') or existing['tripId']!=req.tripId or existing['seat']!=req.seat:raise HTTPException(409,'Référence déjà utilisée')
+            db.commit();return public_order(db,c,existing)
+        tr=get(db,c.id,'ticket_trips',req.tripId);payload=req.model_dump(exclude={'password','pin','cardCode'})
         segment=canonical_segment(tr,payload);segment['passengerCategory']=req.passengerCategory
         quote=quote_trip(db,c,tr,segment);seat=next((x for x in quote['seats'] if x['label']==req.seat and x['available']),None)
         if not seat:raise HTTPException(409,'Place indisponible')
-        amount=seat['fare']
-        if wallet_view(db,c,a)['balance']<amount:raise HTTPException(409,'Solde YAM PASS insuffisant')
+        amount=seat['fare'];wallet=method=='YAM PASS'
+        balance=wallet_view(db,c,a)['balance'] if wallet else loyalty_state(db,c,a)['credit']
+        if balance<amount:raise HTTPException(409,'Solde transport insuffisant')
         pnr='YT-'+secrets.token_hex(12).upper()
-        actor=SimpleNamespace(id='passenger:'+a['id'],name=a['name'],agency='Vente en ligne',role='online_sales',modules={})
-        ticket={'id':'online-'+req.id,'pnr':pnr,'tripId':req.tripId,'seat':req.seat,**segment,'passengerName':req.passengerName,'phone':req.phone,'fare':amount,'paid':amount,'paymentMethod':'YAM PASS','paymentReference':req.id}
-        result=env['passenger_issue_ticket'](ConfirmRequest(ticket=ticket),c,actor,db)
+        ticket={'id':'online-'+req.id,'pnr':pnr,'tripId':req.tripId,'seat':req.seat,**segment,'passengerName':req.passengerName,'phone':req.phone,'fare':amount,'paid':amount,'paymentMethod':method,'paymentReference':req.id}
+        result=env['passenger_issue_ticket'](ConfirmRequest(ticket=ticket),c,actor,db,wallet_authorized=True)
         at=now().isoformat()
-        put(db,c.id,'passenger_wallet_entries',{'id':'debit-'+req.id,'accountId':a['id'],'delta':-amount,'kind':'Billet','reference':pnr,'createdAt':at})
-        order=put(db,c.id,'passenger_orders',{'id':req.id,**payload,**segment,'accountId':a['id'],'pnr':pnr,'amount':amount,'status':'Billet confirmé','walletPayment':True,'ticketId':result['ticket']['id'],'departureAt':tr['departureAt'],'createdAt':at,'paidAt':at})
+        if wallet:put(db,c.id,'passenger_wallet_entries',{'id':'debit-'+req.id,'accountId':a['id'],'delta':-amount,'kind':'Billet','reference':pnr,'createdAt':at})
+        else:put(db,c.id,'passenger_loyalty_entries',{'id':'spend-'+req.id,'accountId':a['id'],'pointsDelta':0,'creditDelta':-amount,'kind':'Billet','reference':pnr,'createdAt':at})
+        order=put(db,c.id,'passenger_orders',{'id':req.id,**payload,**segment,'accountId':a['id'],'pnr':pnr,'amount':amount,'status':'Billet confirmé','walletPayment':wallet,'loyaltyPayment':not wallet,'ticketId':result['ticket']['id'],'departureAt':tr['departureAt'],'createdAt':at,'paidAt':at})
+        if wallet:loyalty_earn(db,c,a,order)
         db.commit();return public_order(db,c,order)
+    @app.post('/api/v2/passenger/wallet/book')
+    def wallet_book(req:WalletBooking,authorization:str=Header(default=''),db=Depends(session)):
+        c=company(db,True);a=account(db,c,authorization);require_wallet(c,db);wallet_password(db,c,a,req.password)
+        actor=SimpleNamespace(id='passenger:'+a['id'],name=a['name'],agency='Vente en ligne',role='online_sales',modules={})
+        return spend_credit(db,c,a,req,actor,'YAM PASS')
 
     @app.get('/api/v2/passenger/orders')
     def orders(authorization:str=Header(default=''),db=Depends(session)):
@@ -330,7 +481,7 @@ def install(app,env):
                 h=get(db,c.id,'ticket_holds',o['holdId'])
                 if not active(h):put(db,c.id,'ticket_holds',{**h,'status':'Libérée'})
                 result=env['passenger_issue_ticket'](ConfirmRequest(ticket=t,holdId=o['holdId'] if active(h) else ''),c,actor,db)
-                o=put(db,c.id,'passenger_orders',{**o,'status':'Billet confirmé','ticketId':result['ticket']['id'],'paidAt':now().isoformat()})
+                o=put(db,c.id,'passenger_orders',{**o,'status':'Billet confirmé','ticketId':result['ticket']['id'],'paidAt':now().isoformat()});loyalty_earn(db,c,a,o)
         except HTTPException:
             o=put(db,c.id,'passenger_orders',{**o,'status':'Paiement reçu · assistance requise','message':'Paiement reçu. Votre place nécessite une vérification par la compagnie. Ne payez pas une seconde fois.'})
         db.commit();return public_order(db,c,o)
