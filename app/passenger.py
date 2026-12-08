@@ -12,6 +12,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 from sqlalchemy import select
 from . import yengapay
+from .merchant_config import merchant
 from .journey import journey_stops, canonical_segment
 from .transport import active, overlap, bus_seats, route_fare, lock_company, ConfirmRequest
 
@@ -86,13 +87,18 @@ def install(app,env):
         if not c or not c.active:raise HTTPException(503,'Le service de la compagnie est indisponible pour le moment')
         if write:lock_company(db,Company,c.id)
         return c
-    def wallet_enabled(c):
+    def provider(db,c,method,*args,version=None):
+        with yengapay.merchant_scope(merchant(db,Entity,c,version)):
+            return getattr(yengapay,method)(*args)
+    def payment_enabled(db,c):
+        return (not (c.settings or {}).get('yengaMerchantRef') or bool((c.settings or {}).get('yengaEnabled'))) and provider(db,c,'configured')
+    def wallet_enabled(c,db):
         # Pilot only: never enable a real-money wallet by changing a UI switch.
         return (os.getenv('YAMPASS_ENABLE')=='1' and
-                os.getenv('YENGAPAY_BASE_URL','').rstrip('/')=='https://api.sandbox.yengapay.com/api/v1' and
-                bool((c.settings or {}).get('features',{}).get('yamPass')) and yengapay.configured())
-    def require_wallet(c):
-        if not wallet_enabled(c):raise HTTPException(503,'YAM PASS est en phase de test et n’est pas activé pour cette compagnie.')
+                provider(db,c,'mode')=='sandbox' and
+                bool((c.settings or {}).get('features',{}).get('yamPass')) and payment_enabled(db,c))
+    def require_wallet(c,db):
+        if not wallet_enabled(c,db):raise HTTPException(503,'YAM PASS est en phase de test et n’est pas activé pour cette compagnie.')
     def wallet_view(db,c,a):
         entries=[x for x in rows(db,c.id,'passenger_wallet_entries') if x.get('accountId')==a['id']]
         topups=[x for x in rows(db,c.id,'passenger_wallet_topups') if x.get('accountId')==a['id']]
@@ -169,7 +175,7 @@ def install(app,env):
             out=env['agency_public_info'](db,c.id,agency.get('name',''))
             phone=str(agency.get('phone') or c.phone or '')
             agencies.append({k:out.get(k,'') for k in ('name','city','address','pickupDirections','mapsUrl')}|{'id':agency['id'],'phone':phone})
-        return {'version':'1.1.0','company':c.name,'phone':c.phone,'cities':sorted(cities),'routes':list(routes.values())[:12],'agencies':agencies,'paymentEnabled':yengapay.configured(),'walletEnabled':wallet_enabled(c),'currency':'XOF'}
+        return {'version':'1.1.0','company':c.name,'phone':c.phone,'cities':sorted(cities),'routes':list(routes.values())[:12],'agencies':agencies,'paymentEnabled':payment_enabled(db,c),'walletEnabled':wallet_enabled(c,db),'currency':'XOF'}
     def safe_stops(tr):
         try:return journey_stops(tr)
         except HTTPException:return []
@@ -219,11 +225,11 @@ def install(app,env):
 
     @app.get('/api/v2/passenger/wallet')
     def wallet(authorization:str=Header(default=''),db=Depends(session)):
-        c=company(db);a=account(db,c,authorization);require_wallet(c);return wallet_view(db,c,a)
+        c=company(db);a=account(db,c,authorization);require_wallet(c,db);return wallet_view(db,c,a)
 
     @app.post('/api/v2/passenger/wallet/topups')
     def topup(req:WalletTopup,authorization:str=Header(default=''),db=Depends(session)):
-        c=company(db,True);a=account(db,c,authorization);require_wallet(c)
+        c=company(db,True);a=account(db,c,authorization);require_wallet(c,db)
         ident='wallet-'+req.id
         try:o=get(db,c.id,'passenger_wallet_topups',ident)
         except HTTPException:o=None
@@ -234,9 +240,9 @@ def install(app,env):
         view=wallet_view(db,c,a)
         outstanding=sum(x['amount'] for x in rows(db,c.id,'passenger_wallet_topups') if x.get('accountId')==a['id'] and x.get('status')!='Créditée')
         if view['balance']+outstanding+req.amount>200000:raise HTTPException(409,'Plafond du portefeuille de test atteint')
-        o=put(db,c.id,'passenger_wallet_topups',{'id':ident,'accountId':a['id'],'amount':req.amount,'status':'Préparation','createdAt':now().isoformat()});db.commit()
+        o=put(db,c.id,'passenger_wallet_topups',{'id':ident,'accountId':a['id'],'amount':req.amount,'status':'Préparation','merchantRef':(c.settings or {}).get('yengaMerchantRef') or 'legacy','createdAt':now().isoformat()});db.commit()
         try:
-            intent=yengapay.create(ident,req.amount,'Recharge YAM PASS (test)');iid=yengapay.intent_id(intent);url=yengapay.checkout_url(intent)
+            intent=provider(db,c,'create',ident,req.amount,'Recharge YAM PASS (test)',version=o['merchantRef']);iid=yengapay.intent_id(intent);url=yengapay.checkout_url(intent)
             if not iid:raise HTTPException(502,'Identifiant de paiement manquant')
         except HTTPException:
             lock_company(db,Company,c.id);db.expire_all();o=get(db,c.id,'passenger_wallet_topups',ident)
@@ -246,11 +252,11 @@ def install(app,env):
 
     @app.post('/api/v2/passenger/wallet/topups/{ident}/verify')
     def verify_topup(ident:str,authorization:str=Header(default=''),db=Depends(session)):
-        c=company(db);a=account(db,c,authorization);require_wallet(c);o=get(db,c.id,'passenger_wallet_topups',ident)
+        c=company(db);a=account(db,c,authorization);require_wallet(c,db);o=get(db,c.id,'passenger_wallet_topups',ident)
         if o['accountId']!=a['id']:raise HTTPException(404,'Recharge introuvable')
         if o['status']=='Créditée':return wallet_view(db,c,a)
         if not o.get('intentId'):raise HTTPException(409,'Recharge à vérifier avec la compagnie')
-        if not yengapay.verified_paid(yengapay.retrieve(o['intentId']),o):return wallet_view(db,c,a)
+        if not yengapay.verified_paid(provider(db,c,'retrieve',o['intentId'],version=o.get('merchantRef','legacy')),o):return wallet_view(db,c,a)
         lock_company(db,Company,c.id);db.expire_all();o=get(db,c.id,'passenger_wallet_topups',ident)
         if o['status']!='Créditée':
             put(db,c.id,'passenger_wallet_entries',{'id':'credit-'+ident,'accountId':a['id'],'delta':o['amount'],'kind':'Recharge','reference':ident,'createdAt':now().isoformat()})
@@ -259,7 +265,7 @@ def install(app,env):
 
     @app.post('/api/v2/passenger/wallet/book')
     def wallet_book(req:WalletBooking,authorization:str=Header(default=''),db=Depends(session)):
-        c=company(db,True);a=account(db,c,authorization);require_wallet(c)
+        c=company(db,True);a=account(db,c,authorization);require_wallet(c,db)
         try:existing=get(db,c.id,'passenger_orders',req.id)
         except HTTPException:existing=None
         if existing:
@@ -294,15 +300,15 @@ def install(app,env):
         if existing:
             if existing['accountId']!=a['id']:raise HTTPException(404,'Commande introuvable')
             return public_order(db,c,existing)
-        if not yengapay.configured():raise HTTPException(503,'Le paiement en ligne sera disponible après activation par la compagnie.')
+        if not payment_enabled(db,c):raise HTTPException(503,'Le paiement en ligne sera disponible après activation par la compagnie.')
         tr=get(db,c.id,'ticket_trips',req.tripId);segment=canonical_segment(tr,req.model_dump());segment['passengerCategory']=req.passengerCategory
         quote=quote_trip(db,c,tr,segment);seat=next((s for s in quote['seats'] if s['label']==req.seat),None)
         if not seat or not seat['available']:raise HTTPException(409,'Ce siège vient d’être pris. Choisissez une autre place.')
         expires=min(now()+timedelta(minutes=15),departure(tr));hold_id='passenger-'+req.id
         put(db,c.id,'ticket_holds',{'id':hold_id,'tripId':req.tripId,'seat':req.seat,**segment,'status':'Bloquée','expiresAt':expires.isoformat(),'createdBy':'passenger:'+a['id'],'deviceId':req.id})
-        o=put(db,c.id,'passenger_orders',{'id':req.id,**req.model_dump(exclude={'id'}),**segment,'accountId':a['id'],'pnr':'YT-'+secrets.token_hex(12).upper(),'amount':seat['fare'],'status':'Préparation du paiement','expiresAt':expires.isoformat(),'departureAt':tr['departureAt'],'holdId':hold_id,'createdAt':now().isoformat()});db.commit()
+        o=put(db,c.id,'passenger_orders',{'id':req.id,**req.model_dump(exclude={'id'}),**segment,'accountId':a['id'],'pnr':'YT-'+secrets.token_hex(12).upper(),'amount':seat['fare'],'status':'Préparation du paiement','merchantRef':(c.settings or {}).get('yengaMerchantRef') or 'legacy','expiresAt':expires.isoformat(),'departureAt':tr['departureAt'],'holdId':hold_id,'createdAt':now().isoformat()});db.commit()
         try:
-            intent=yengapay.create(req.id,o['amount'],segment['boardingPoint']+' → '+segment['dropPoint']);iid=yengapay.intent_id(intent);url=yengapay.checkout_url(intent)
+            intent=provider(db,c,'create',req.id,o['amount'],segment['boardingPoint']+' → '+segment['dropPoint'],version=o['merchantRef']);iid=yengapay.intent_id(intent);url=yengapay.checkout_url(intent)
             if not iid:raise HTTPException(502,'Identifiant du paiement manquant')
         except HTTPException:
             lock_company(db,Company,c.id);o=get(db,c.id,'passenger_orders',req.id);put(db,c.id,'passenger_orders',{**o,'status':'À vérifier','message':'La création du paiement n’a pas pu être confirmée. Contactez la compagnie avec cette référence avant tout nouveau paiement.'});db.commit();raise
@@ -311,7 +317,7 @@ def install(app,env):
     def verify_order(db,c,a,o):
         if o.get('ticketId') or o.get('status')=='Paiement reçu · assistance requise':return public_order(db,c,o)
         if not o.get('intentId'):raise HTTPException(409,'Paiement à vérifier par la compagnie avec la référence de commande')
-        data=yengapay.retrieve(o['intentId'])
+        data=provider(db,c,'retrieve',o['intentId'],version=o.get('merchantRef','legacy'))
         if not yengapay.verified_paid(data,o):return public_order(db,c,o)
         lock_company(db,Company,c.id);db.expire_all();o=get(db,c.id,'passenger_orders',o['id'])
         if o.get('ticketId'):return public_order(db,c,o)
