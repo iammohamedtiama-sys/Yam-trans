@@ -888,6 +888,21 @@ def sync_v2(req: SyncRequest, token: dict[str, Any] = Depends(read_token), db: S
                         conflicts.append({"type":"tariff_protected","entityType":entity_type,"id":entity_id,"message":"Gestion des tarifs réservée au responsable"})
                         continue
 
+            # A new unpaid reservation is a temporary seat allocation, not a sale.
+            if entity_type == "ticket_reservations" and current is None and payload.get("status") == "Réservée" and not payload.get("deposit"):
+                try:
+                    from .extensions import legacy_trip_time
+                    reservation_trip = db.get(EntityV3, {"company_id": company.id, "entity_type": "ticket_trips", "entity_id": str(payload.get("tripId") or "")})
+                    if not reservation_trip or (reservation_trip.payload or {}).get("status") in {"Parti", "Arrivé", "Clôturé", "Annulé"}:
+                        raise HTTPException(422, "Voyage indisponible pour la réservation")
+                    expiry = legacy_trip_time(reservation_trip.payload.get("departureAt")) - timedelta(hours=2)
+                    if expiry <= datetime.now(timezone.utc):
+                        raise HTTPException(422, "Réservation fermée : départ dans moins de deux heures")
+                    payload["expiresAt"] = expiry.isoformat()
+                except (HTTPException, ValueError, TypeError) as exc:
+                    conflicts.append({"type":"reservation_deadline","entityType":entity_type,"id":entity_id,"message":str(getattr(exc,"detail",exc))})
+                    continue
+
             if entity_type == "ticket_reservations" and transport_active(payload) and (current is None or payload.get("amount")!=(current.payload or {}).get("amount")):
                 try:
                     validate_transport_tariff(db,company.id,{**payload,"fare":payload.get("amount"),"discount":0},False)
