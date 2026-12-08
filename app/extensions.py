@@ -258,8 +258,8 @@ def install(app, env):
             end = datetime.strptime(req.end, '%Y-%m-%d').date()
         except ValueError:
             raise HTTPException(422, 'Dates au format AAAA-MM-JJ requises') from None
-        if not 0 <= (end - start).days <= 90 or any(d not in range(7) for d in req.weekdays):
-            raise HTTPException(422, 'Période maximale : 90 jours ; jours de 0 (lundi) à 6 (dimanche)')
+        if not 0 <= (end - start).days <= 366 or any(d not in range(7) for d in req.weekdays):
+            raise HTTPException(422, 'Période maximale : 366 jours ; jours de 0 (lundi) à 6 (dimanche)')
         template = get(db, c.id, 'ticket_trips', req.templateTripId)
         original = legacy_trip_time(template['departureAt'])
         trip_ids = []
@@ -446,7 +446,7 @@ def install(app, env):
     @app.get('/api/v2/extensions/backup')
     def backup(token=Depends(auth), db=Depends(session)):
         c, u = access(db, token, {'manager'})
-        kinds = sorted({r.entity_type for r in db.scalars(select(Entity).where(Entity.company_id == c.id)).all() if not r.entity_type.startswith("passenger_")})
+        kinds = sorted({r.entity_type for r in db.scalars(select(Entity).where(Entity.company_id == c.id)).all() if not r.entity_type.startswith("passenger_") and r.entity_type!="merchant_secrets"})
         # Company entities only; no authentication secrets or account password hashes.
         entities = {kind: rows(db, c.id, kind) for kind in kinds}
         for items in entities.values():
