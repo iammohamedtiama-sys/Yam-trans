@@ -401,11 +401,11 @@ def install(app, env):
         db.commit()
         return result
 
-    def issue_ticket(req, c, u, db):
+    def issue_ticket(req, c, u, db, wallet_authorized=False):
         t = dict(req.ticket)
         for k in ('manualReference','manualPaid','manualConfirmedBy','manualConfirmedAt'):t.pop(k,None)
         if t.get('paymentMethod')=='Billet manuel':raise HTTPException(422,'Utilisez la confirmation dédiée des billets manuels')
-        if t.get('paymentMethod')=='YAM PASS' and not str(u.id).startswith('passenger:'):
+        if t.get('paymentMethod') in {'YAM PASS','Fidélité'} and not wallet_authorized and not str(u.id).startswith('passenger:'):
             raise HTTPException(403,'Le paiement YAM PASS doit être débité par le portefeuille serveur')
         if any(not str(t.get(k) or "").strip() for k in ("id","tripId","seat","passengerName","phone")):
             raise HTTPException(422, "Référence, voyage, siège, passager et téléphone requis")
@@ -642,7 +642,7 @@ def install(app, env):
         t = get(db,c.id,"tickets",ticket_id)
         if not active(t) or t.get("boarded"):
             raise HTTPException(409,"Billet annulé, remboursé ou déjà embarqué")
-        if t.get('paymentMethod') in {'YAM PASS','Billet manuel'}:raise HTTPException(409,'Remboursement hors encaissement guichet : régularisation dédiée requise')
+        if t.get('paymentMethod') in {'YAM PASS','Billet manuel','Fidélité'}:raise HTTPException(409,'Remboursement hors encaissement guichet : régularisation dédiée requise')
         if req.amount > float(t.get("paid") or 0):
             raise HTTPException(422,"Le remboursement dépasse le montant encaissé")
         r = put(db,c.id,"ticket_refunds",{"ticketId":ticket_id,"pnr":t.get("pnr"),"tripId":t.get("tripId"),"amount":req.amount,"reason":req.reason,"status":"Validé","paymentMethod":t.get("paymentMethod"),"agency":u.agency,"createdBy":u.id,"createdByName":u.name,"createdAt":now().isoformat()})
