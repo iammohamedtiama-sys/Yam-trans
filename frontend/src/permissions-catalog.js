@@ -223,6 +223,10 @@ export default {
     "payroll.pay": {
       "label": "Enregistrer un paiement de salaire",
       "group": "Personnel et paie"
+    },
+    "baggage.gate": {
+      "label": "Contrôler la sortie définitive de la gare",
+      "group": "Bagages"
     }
   },
   "profiles": {
@@ -415,12 +419,34 @@ export default {
         "payroll.view",
         "payroll.prepare",
         "payroll.approve",
-        "payroll.pay"
+        "payroll.pay",
+        "baggage.gate"
       ]
     },
     "custom": {
       "label": "Profil personnalisé",
       "actions": []
+    },
+    "bag_store": {
+      "label": "Magasinier bagages",
+      "actions": [
+        "baggage.view",
+        "baggage.receive"
+      ]
+    },
+    "bag_release": {
+      "label": "Agent de retrait bagages",
+      "actions": [
+        "baggage.view",
+        "baggage.deliver"
+      ]
+    },
+    "gate_guard": {
+      "label": "Vigile – contrôle sortie",
+      "actions": [
+        "baggage.view",
+        "baggage.gate"
+      ]
     }
   }
 };
