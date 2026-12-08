@@ -115,6 +115,7 @@ class TransferRequest(BaseModel):
     tripId: str
     seat: str
     reason: str = Field(min_length=3, max_length=500)
+    mode: str = Field(default='transfer', pattern='^(transfer|reprogram)$')
 
 
 def install(app, env):
@@ -407,15 +408,22 @@ def install(app, env):
         if any(x.get('id')==req.id for x in history):return t
         if t.get('status') in {'Annulé','Remboursé'} or t.get('boarded'):raise HTTPException(409,'Billet annulé, remboursé ou déjà embarqué')
         tr=get(db,c.id,'ticket_trips',req.tripId)
+        if req.mode=='reprogram':
+            from .extensions import legacy_trip_time
+            if t.get('packId') or float(t.get('paid') or 0)<float(t.get('fare') or 0) or (not t.get('noShow') and legacy_trip_time(t.get('departureAt'))>now()):
+                raise HTTPException(422,'La reprogrammation gratuite concerne un billet payé et un départ manqué')
+            if req.tripId==t.get('tripId') or legacy_trip_time(tr.get('departureAt'))<=now():
+                raise HTTPException(422,'Choisissez un nouveau départ futur')
         if tr.get('origin')!=t.get('origin') or tr.get('destination')!=t.get('destination'):
             raise HTTPException(422,'Le transfert doit conserver le trajet du billet')
-        candidate={**t,'tripId':req.tripId,'seat':req.seat,'boardingPoint':tr['origin'],'dropPoint':tr['destination']}
+        candidate={**t,'tripId':req.tripId,'seat':req.seat,'boardingPoint':t.get('boardingPoint') or tr['origin'],'dropPoint':t.get('dropPoint') or tr['destination']}
+        if req.mode=='reprogram':candidate.update(noShow=False,status='Confirmé')
         env['validate_transport_seat'](db,c.id,candidate,exclude_id=ident)
         bus=get(db,c.id,'ticket_buses',tr['busId'])
         from .transport import bus_seats
         seat=next(s for s in bus_seats(bus) if str(s['label'])==req.seat)
         if seat['class']!=t.get('seatClass','Simple'):raise HTTPException(422,'Conservez la classe du billet; une différence tarifaire doit être régularisée au guichet')
-        history=[*history,{'id':req.id,'fromTripId':t['tripId'],'fromSeat':t['seat'],'toTripId':req.tripId,'toSeat':req.seat,'reason':req.reason,'at':now().isoformat(),'by':u.id}]
+        history=[*history,{'id':req.id,'fromTripId':t['tripId'],'fromSeat':t['seat'],'toTripId':req.tripId,'toSeat':req.seat,'reason':req.reason,'mode':req.mode,'at':now().isoformat(),'by':u.id}]
         result=put(db,c.id,'tickets',{**candidate,'origin':tr['origin'],'destination':tr['destination'],'departureAt':tr['departureAt'],'transfers':history,'busLabel':bus.get('name','')})
         audit(db,c,u,'Billet transféré',ident);db.commit();return result
 
