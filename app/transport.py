@@ -396,6 +396,8 @@ def install(app, env):
 
     def issue_ticket(req, c, u, db):
         t = dict(req.ticket)
+        if t.get('paymentMethod')=='YAM PASS' and not str(u.id).startswith('passenger:'):
+            raise HTTPException(403,'Le paiement YAM PASS doit être débité par le portefeuille serveur')
         if any(not str(t.get(k) or "").strip() for k in ("id","tripId","seat","passengerName","phone")):
             raise HTTPException(422, "Référence, voyage, siège, passager et téléphone requis")
         existing = db.get(Entity, {"company_id":c.id,"entity_type":"tickets","entity_id":str(t["id"])})
@@ -609,6 +611,7 @@ def install(app, env):
         t = get(db,c.id,"tickets",ticket_id)
         if not active(t) or t.get("boarded"):
             raise HTTPException(409,"Billet annulé, remboursé ou déjà embarqué")
+        if t.get('paymentMethod')=='YAM PASS':raise HTTPException(409,'Remboursement YAM PASS non disponible dans ce pilote')
         if req.amount > float(t.get("paid") or 0):
             raise HTTPException(422,"Le remboursement dépasse le montant encaissé")
         r = put(db,c.id,"ticket_refunds",{"ticketId":ticket_id,"pnr":t.get("pnr"),"tripId":t.get("tripId"),"amount":req.amount,"reason":req.reason,"status":"Validé","paymentMethod":t.get("paymentMethod"),"agency":u.agency,"createdBy":u.id,"createdByName":u.name,"createdAt":now().isoformat()})
