@@ -888,9 +888,15 @@ def sync_v2(req: SyncRequest, token: dict[str, Any] = Depends(read_token), db: S
             if entity_type=='tickets' and current is None and (payload.get('manualReference') or payload.get('paymentMethod')=='Billet manuel'):
                 conflicts.append({'type':'manual_ticket_server_required','entityType':entity_type,'id':entity_id,'message':'Utilisez la confirmation serveur des billets manuels'})
                 continue
-            if entity_type == 'tickets' and payload.get('paymentMethod')=='YAM PASS' and current is None:
+            if entity_type == 'tickets' and payload.get('paymentMethod') in {'YAM PASS','Fidélité'} and current is None:
                 conflicts.append({'type':'wallet_server_required','entityType':entity_type,'id':entity_id,'message':'Paiement YAM PASS réservé au portefeuille serveur'})
                 continue
+            if entity_type=='tickets' and current is not None:
+                old_ticket=current.payload or {}
+                protected_methods={'YAM PASS','Fidélité','Billet manuel'}
+                if (old_ticket.get('paymentMethod') in protected_methods or payload.get('paymentMethod') in protected_methods or payload.get('manualReference')) and any(payload.get(k)!=old_ticket.get(k) for k in ('paymentMethod','manualReference','manualPaid','paid','balance','fare')):
+                    conflicts.append({'type':'server_payment_protected','entityType':entity_type,'id':entity_id,'message':'Paiement serveur non modifiable par synchronisation'})
+                    continue
             if entity_type == "tickets" and payload.get("packId") and current is None:
                 conflicts.append({"type":"prepaid_online_required","entityType":entity_type,"id":entity_id,"message":"Un carnet doit être débité par la confirmation serveur"})
                 continue
@@ -1309,7 +1315,7 @@ def update_platform_company(company_id: str, req: CompanyPlatformUpdateRequest, 
     }.items():
         if v is not None and str(v).strip(): st[k] = str(v).strip()
     if req.modules is not None: st["modules"]={"courier":bool(req.modules.get("courier")),"tickets":bool(req.modules.get("tickets"))}
-    if req.features is not None: st["features"]={"sms":bool(req.features.get("sms")),"whatsapp":bool(req.features.get("whatsapp"))}
+    if req.features is not None: st["features"]={**(st.get("features") or {}),"sms":bool(req.features.get("sms")),"whatsapp":bool(req.features.get("whatsapp"))}
     company.settings = st
     db.commit()
     return company_public(company, include_logo=False)
@@ -1500,7 +1506,7 @@ def _entity_payloads(db: Session, company_id: str, entity_type: str) -> list[dic
 def platform_capabilities(company_id: str, req: CapabilityRequest, token: dict[str, Any]=Depends(read_token), db: Session=Depends(db_session)):
     _platform_only(token); company=db.get(Company,company_id)
     if not company: raise HTTPException(404,"Société introuvable")
-    st=dict(company.settings or {}); st["modules"]={"courier":bool(req.modules.get("courier")),"tickets":bool(req.modules.get("tickets"))}; st["features"]={"sms":bool(req.features.get("sms")),"whatsapp":bool(req.features.get("whatsapp"))}
+    st=dict(company.settings or {}); st["modules"]={"courier":bool(req.modules.get("courier")),"tickets":bool(req.modules.get("tickets"))}; st["features"]={**(st.get("features") or {}),"sms":bool(req.features.get("sms")),"whatsapp":bool(req.features.get("whatsapp"))}
     old=dict(st.get("messaging") or {})
     for k,v in (req.messaging or {}).items():
         if v not in (None,"","***configured***"): old[k]=v
