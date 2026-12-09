@@ -1,5 +1,6 @@
-from .permissions import verified_action
+from .permissions import verified_action, allowed
 """Authenticated HTTP GPS ingestion, independent from passenger/account credentials."""
+import os
 import hashlib
 import hmac
 import secrets
@@ -18,6 +19,8 @@ class DeviceRequest(BaseModel):
     busId: str
     label: str = Field(min_length=1, max_length=120)
     externalId: str = Field(default='', max_length=120)
+    provider: str = Field(default='http', pattern='^(http|traccar)$')
+    model: str = Field(default='', max_length=100)
 
 
 class DeviceState(BaseModel):
@@ -73,12 +76,14 @@ def install(app, env):
     @app.post('/api/v2/gps/devices')
     def create(req:DeviceRequest,token=Depends(auth),db=Depends(session)):
         c,u,broad=access(db,token,True,True);get(db,c.id,'ticket_buses',req.busId)
+        if req.provider=='traccar' and not req.externalId.strip():raise HTTPException(422,'Identifiant imprimé sur la balise requis')
         if any(d['active'] and d['busId']==req.busId for d in rows(db,c.id,'gps_devices')):
             raise HTTPException(409,'Un boîtier actif est déjà associé à ce bus')
         if req.externalId and any(d.get('externalId')==req.externalId for d in rows(db,c.id,'gps_devices')):
             raise HTTPException(409,'Cette référence de boîtier est déjà enregistrée')
+        if req.provider=='traccar' and db.scalar(select(Entity).where(Entity.entity_type=='gps_devices',Entity.deleted.is_(False),Entity.payload['externalId'].as_string()==req.externalId.strip(),Entity.payload['provider'].as_string()=='traccar')):raise HTTPException(409,'Identifiant de balise déjà enregistré')
         secret='ygps_'+secrets.token_urlsafe(36)
-        device=put(db,c.id,'gps_devices',{**req.model_dump(),'active':True,'tokenHash':hashlib.sha256(secret.encode()).hexdigest(),'createdBy':u.id,'createdAt':now().isoformat()})
+        device=put(db,c.id,'gps_devices',{**req.model_dump(),'externalId':req.externalId.strip(),'active':True,'tokenHash':hashlib.sha256(secret.encode()).hexdigest(),'createdBy':u.id,'createdAt':now().isoformat()})
         db.commit();return {'device':public_device(device),'token':secret,'endpoint':env['PUBLIC_BASE_URL']+'/api/v2/gps/positions'}
 
     @app.post('/api/v2/gps/devices/{ident}/rotate')
@@ -100,8 +105,31 @@ def install(app, env):
         digest=hashlib.sha256(authorization[7:].encode()).hexdigest()
         row=db.scalar(select(Entity).where(Entity.entity_type=='gps_devices',Entity.deleted.is_(False),Entity.payload['tokenHash'].as_string()==digest))
         if not row or not hmac.compare_digest(row.payload.get('tokenHash',''),digest):raise HTTPException(401,'Clé GPS inconnue')
-        cid=row.company_id;lock_company(db,Company,cid);d=get(db,cid,'gps_devices',row.entity_id);c=db.get(Company,cid)
-        if not c or not c.active or not d['active'] or not hmac.compare_digest(d['tokenHash'],digest):raise HTTPException(403,'Boîtier ou société désactivé')
+        return accept_position(db,row,req,digest=digest)
+
+    @app.post('/api/v2/gps/traccar')
+    def traccar(payload:dict,authorization:str=Header(default=''),db=Depends(session)):
+        # Traccar is a trusted gateway, not an anonymous device endpoint.
+        key=os.getenv('TRACCAR_FORWARD_TOKEN','')
+        if len(key)<32 or not hmac.compare_digest(authorization,'Bearer '+key):
+            raise HTTPException(401,'Passerelle GPS non autorisée')
+        device=payload.get('device');p=payload.get('position')
+        if not isinstance(device,dict) or not isinstance(p,dict):raise HTTPException(422,'Trame JSON Traccar attendue')
+        external=str(device.get('uniqueId') or '').strip()
+        if not external:raise HTTPException(422,'Identifiant GPS absent')
+        if p.get('deviceId')!=device.get('id'):raise HTTPException(422,'Identifiants GPS incohérents')
+        matches=db.scalars(select(Entity).where(Entity.entity_type=='gps_devices',Entity.deleted.is_(False),Entity.payload['provider'].as_string()=='traccar',Entity.payload['externalId'].as_string()==external)).all()
+        if len(matches)!=1:raise HTTPException(409,'Balise non associée ou identifiant ambigu')
+        if p.get('valid') is not True or (p.get('latitude')==0 and p.get('longitude')==0):return {'accepted':False,'reason':'invalid_fix'}
+        try:
+            speed=p.get('speed');heading=p.get('course')
+            req=Position(id='traccar-'+str(p.get('id') or hashlib.sha256(str((external,p.get('fixTime'),p.get('latitude'),p.get('longitude'))).encode()).hexdigest()),recordedAt=p.get('fixTime'),latitude=p.get('latitude'),longitude=p.get('longitude'),accuracy=p.get('accuracy'),speedKph=round(float(speed)*1.852,2) if speed is not None else None,heading=float(heading)%360 if heading is not None else None)
+        except (ValueError,TypeError):raise HTTPException(422,'Position Traccar invalide') from None
+        return accept_position(db,matches[0],req,gateway=True)
+
+    def accept_position(db,row,req,digest=None,gateway=False):
+        cid=row.company_id;lock_company(db,Company,cid);db.expire_all();d=get(db,cid,'gps_devices',row.entity_id);c=db.get(Company,cid)
+        if not c or not c.active or not d['active'] or (gateway and d.get('provider')!='traccar') or (not gateway and not hmac.compare_digest(d['tokenHash'],digest or '')):raise HTTPException(403,'Boîtier ou société désactivé')
         if not (c.settings or {}).get('modules',{}).get('tickets'):raise HTTPException(403,'Module de suivi désactivé')
         get(db,cid,'ticket_buses',d['busId'])
         recorded=parse_time(req.recordedAt)
@@ -122,10 +150,10 @@ def install(app, env):
             selected=next((t for t in candidates if t['id']==req.tripId),None)
             if not selected:raise HTTPException(422,'Le voyage ne correspond pas au bus ou à l’heure de la position')
         else:
-            if len(candidates)>1:raise HTTPException(409,'Plusieurs voyages possibles : transmettez le tripId')
-            selected=candidates[0] if candidates else None
+            if len(candidates)>1 and not gateway:raise HTTPException(409,'Plusieurs voyages possibles : transmettez le tripId')
+            selected=candidates[0] if len(candidates)==1 else None
         trip_id=selected['id'] if selected else ''
-        p=put(db,cid,'gps_positions',{**req.model_dump(),'id':ident,'deviceId':d['id'],'busId':d['busId'],'tripId':trip_id,'recordedAt':recorded.isoformat(),'createdAt':now().isoformat(),'source':'device','requestHash':fingerprint})
+        p=put(db,cid,'gps_positions',{**req.model_dump(),'id':ident,'deviceId':d['id'],'busId':d['busId'],'tripId':trip_id,'recordedAt':recorded.isoformat(),'createdAt':now().isoformat(),'source':'device','provider':d.get('provider','http'),'requestHash':fingerprint})
         last=db.get(Entity,{'company_id':cid,'entity_type':'gps_last','entity_id':d['busId']})
         if not last or parse_time(last.payload['recordedAt'])<=recorded:
             put(db,cid,'gps_last',{**p,'id':d['busId']})
@@ -161,7 +189,13 @@ def install(app, env):
             if safe:
                 at=legacy_trip_time(pos.get('recordedAt') or pos['createdAt']);safe.update(recordedAt=at.isoformat(),ageSeconds=max(0,int((now()-at).total_seconds())),source=pos.get('source') or 'phone')
             result.append({'id':bus['id'],'name':bus.get('name'),'registration':bus.get('registration'),'position':safe})
-        return {'buses':result,'trips':[{k:t.get(k) for k in ('id','busId','origin','destination','departureAt','status')} for t in trips],
-                'devices':[public_device(d) for d in rows(db,c.id,'gps_devices')] if is_manager(u) else [],'serverTime':now().isoformat()}
+        devices=[]
+        if allowed(u,'gps.devices'):
+            for d in rows(db,c.id,'gps_devices'):
+                latest=next((x for x in rows(db,c.id,'gps_last') if x.get('deviceId')==d['id']),None)
+                at=latest.get('recordedAt') if latest else None
+                devices.append({**public_device(d),'lastFixAt':at,'ageSeconds':max(0,int((now()-parse_time(at)).total_seconds())) if at else None})
+        return {'gatewayConfigured':len(os.getenv('TRACCAR_FORWARD_TOKEN',''))>=32,'buses':result,'trips':[{k:t.get(k) for k in ('id','busId','origin','destination','departureAt','status')} for t in trips],
+                'devices':devices,'serverTime':now().isoformat()}
 
     def is_manager(u):return u.role in {'admin','company_admin','superuser'} or 'manager' in (u.modules or {}).get('ticketRoles',[])
