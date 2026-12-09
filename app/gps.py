@@ -184,8 +184,8 @@ def install(app, env):
             if last:events.append(last)
             events.sort(key=lambda p:legacy_trip_time(p.get('recordedAt') or p['createdAt']),reverse=True)
             pos=events[0] if events else None
-            allowed=('latitude','longitude','accuracy','speedKph','heading','tripId','source')
-            safe={k:pos.get(k) for k in allowed} if pos else None
+            fields=('latitude','longitude','accuracy','speedKph','heading','tripId','source','provider')
+            safe={k:pos.get(k) for k in fields} if pos else None
             if safe:
                 at=legacy_trip_time(pos.get('recordedAt') or pos['createdAt']);safe.update(recordedAt=at.isoformat(),ageSeconds=max(0,int((now()-at).total_seconds())),source=pos.get('source') or 'phone')
             result.append({'id':bus['id'],'name':bus.get('name'),'registration':bus.get('registration'),'position':safe})
