@@ -178,3 +178,23 @@ def test_real_tesseract_reads_a_synthetic_document_number(setup):
     result=ops(h,'/documents/ocr',{'image':'data:image/png;base64,'+base64.b64encode(out.getvalue()).decode()})
     assert result.status_code==200,result.text
     assert 'B12345678' in result.json()['text']
+
+
+def test_traccar_forwarding_real_shape_and_bus_binding(setup,monkeypatch):
+    h,cid,_=setup;ready_trip(cid);key='test-gateway-secret-not-for-production-12345'
+    monkeypatch.setenv('TRACCAR_FORWARD_TOKEN',key)
+    created=client.post('/api/v2/gps/devices',headers=h,json={'busId':'bus','label':'SinoTrack','externalId':'1234567890','provider':'traccar','model':'ST-901'})
+    assert created.status_code==200,created.text
+    data={'device':{'id':12,'uniqueId':'1234567890'},'position':{'id':21,'deviceId':12,'valid':True,'fixTime':m.utcnow().isoformat(),'latitude':12.3,'longitude':-1.5,'speed':30,'course':90,'accuracy':5}}
+    url='/api/v2/gps/traccar';auth={'Authorization':'Bearer '+key}
+    assert client.post(url,json=data).status_code==401
+    assert client.post(url,headers=auth,json={**data,'device':{'id':12,'uniqueId':'wrong'}}).status_code==409
+    assert client.post(url,headers=auth,json={**data,'position':{**data['position'],'valid':False}}).json()['accepted'] is False
+    r=client.post(url,headers=auth,json=data);assert r.status_code==200,r.text
+    assert r.json()['tripId']=='trip'
+    assert client.post(url,headers=auth,json=data).json()['duplicate'] is True
+    fleet=client.get('/api/v2/gps/fleet',headers=h).json()
+    assert fleet['buses'][0]['position']['speedKph']==55.56
+    assert fleet['devices'][0]['lastFixAt']
+    assert fleet['gatewayConfigured'] is True
+    assert key not in str(fleet)
