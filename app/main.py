@@ -918,9 +918,9 @@ def sync_v2(req: SyncRequest, token: dict[str, Any] = Depends(read_token), db: S
                     reservation_trip = db.get(EntityV3, {"company_id": company.id, "entity_type": "ticket_trips", "entity_id": str(payload.get("tripId") or "")})
                     if not reservation_trip or (reservation_trip.payload or {}).get("status") in {"Parti", "Arrivé", "Clôturé", "Annulé"}:
                         raise HTTPException(422, "Voyage indisponible pour la réservation")
-                    expiry = legacy_trip_time(reservation_trip.payload.get("departureAt")) - timedelta(hours=2)
+                    expiry = legacy_trip_time(reservation_trip.payload.get("departureAt")) - timedelta(hours=1)
                     if expiry <= datetime.now(timezone.utc):
-                        raise HTTPException(422, "Réservation fermée : départ dans moins de deux heures")
+                        raise HTTPException(422, "Réservation fermée : départ dans moins d’une heure")
                     payload["expiresAt"] = expiry.isoformat()
                 except (HTTPException, ValueError, TypeError) as exc:
                     conflicts.append({"type":"reservation_deadline","entityType":entity_type,"id":entity_id,"message":str(getattr(exc,"detail",exc))})
