@@ -27,8 +27,10 @@ export function keepForReview(tenant,shipment,entry){return transaction('readwri
 export function restorePending(current=[],records=[],actorId=''){
  const map=new Map(current.map(s=>[s.id,s]));
  for(const r of records){
-  if(r.status!=='pending'||r.shipment.createdBy!==actorId)continue;
+  if(r.shipment.createdBy!==actorId)continue;
   const local=map.get(r.id);
+  if(r.status==='review'){if(local&&!local._serverVersion&&String(local.updatedAt||'')<=String(r.shipment.updatedAt||''))map.delete(r.id);continue}
+  if(r.status!=='pending')continue;
   if(!local||(!local._serverVersion&&String(r.shipment.updatedAt||'')>String(local.updatedAt||'')))map.set(r.id,r.shipment)
  }
  return [...map.values()]
