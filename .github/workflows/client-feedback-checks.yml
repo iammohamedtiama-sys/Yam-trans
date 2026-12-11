@@ -1,7 +1,7 @@
-name: Validation retours client 4.14
+name: Validation synchronisation 4.14.1
 on:
   push:
-    branches: [feat/client-feedback-4.14]
+    branches: [build/sync-4.14.1]
   workflow_dispatch:
 permissions:
   contents: read
@@ -16,6 +16,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y tesseract-ocr tesseract-ocr-fra fonts-dejavu-core
       - run: python -m compileall -q app
       - run: python -m pip install -r requirements.txt pytest httpx
+      - run: python -m pytest -q tests/test_courier_sync_reliability.py
       - run: python -m pytest -q
   frontend:
     runs-on: ubuntu-latest
@@ -27,7 +28,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: node --check src/main.js && node --check src/extensions-ui.js
+      - run: node --check src/main.js && node --check src/extensions-ui.js && node --test tests/courier-outbox.test.js
       - run: npm ci
       - run: npm run build
       - run: npm run passenger:build
