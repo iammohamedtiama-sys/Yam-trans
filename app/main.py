@@ -117,7 +117,7 @@ with engine.begin() as conn:
     except Exception:
         try: conn.execute(text("ALTER TABLE app_users_v3 ADD COLUMN modules JSON"))
         except Exception: pass
-app = FastAPI(title="YAM TRANS Multi-Sociétés · Courrier & Billetterie", version="4.13.0")
+app = FastAPI(title="YAM TRANS Multi-Sociétés · Courrier & Billetterie", version="4.14.1")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
@@ -272,6 +272,7 @@ class LoginRequest(BaseModel):
 
 
 class SyncRequest(BaseModel):
+    syncProtocol: int = 1
     deviceId: str
     agency: str = ""
     userId: str = ""
@@ -573,7 +574,7 @@ def agency_public_info(db: Session, company_id: str, name: str) -> dict[str, str
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "transport-multitenant-sync", "version": "4.13.0", "time": utcnow().isoformat()}
+    return {"status": "ok", "service": "transport-multitenant-sync", "version": "4.14.1", "time": utcnow().isoformat()}
 
 
 @app.post("/api/v2/auth/login")
@@ -655,7 +656,7 @@ def operation_duplicate_fingerprint(entity_type: str, payload: dict[str, Any]) -
     return tuple(_dup_norm(payload.get(k)) for k in keys)
 
 
-def find_recent_duplicate(db: Session, company_id: str, entity_type: str, payload: dict[str, Any], device_id: str) -> Optional[EntityV3]:
+def find_recent_duplicate(db: Session, company_id: str, entity_type: str, payload: dict[str, Any], device_id: str, sync_protocol: int = 1) -> Optional[EntityV3]:
     if entity_type not in DUPLICATE_OPERATION_TYPES or bool(payload.get("deleted")):
         return None
     operation_id = str(payload.get("clientOperationId") or "").strip()
@@ -680,6 +681,8 @@ def find_recent_duplicate(db: Session, company_id: str, entity_type: str, payloa
     )).all()
     for row in rows:
         other = dict(row.payload or {})
+        if sync_protocol >= 2 and entity_type == "shipments" and operation_id and other.get("clientOperationId") and other.get("clientOperationId") != operation_id:
+            continue
         other_device = str(other.get("_deviceId") or "")
         # Le device est le verrou principal: deux appareils différents peuvent saisir des opérations semblables.
         if device_id and other_device != device_id:
@@ -972,8 +975,15 @@ def sync_v2(req: SyncRequest, token: dict[str, Any] = Depends(read_token), db: S
                             "message":str(exc.detail) if isinstance(exc, HTTPException) else "Voyage et siège requis"})
                         continue
 
+            if req.syncProtocol >= 2 and entity_type == "shipments":
+                code = str(payload.get("code", "")).strip().upper()
+                if code:
+                    idx = db.get(ShipmentIndexV3, {"company_id": company.id, "code": code})
+                    if idx and idx.entity_id != entity_id:
+                        conflicts.append({"type": "duplicate_shipment_code", "entityType": "shipments", "id": entity_id, "code": code, "message": "Code colis déjà attribué; saisie conservée pour vérification."})
+                        continue
             if current is None:
-                duplicate = find_recent_duplicate(db, company.id, entity_type, payload, req.deviceId)
+                duplicate = find_recent_duplicate(db, company.id, entity_type, payload, req.deviceId, req.syncProtocol)
                 if duplicate is not None:
                     reject_alias(entity_type, entity_id, duplicate.entity_id)
                     continue
@@ -1649,7 +1659,7 @@ def tracking_page(company: str = Query(default=DEFAULT_COMPANY_CODE), code: str 
 
 @app.get("/")
 def root():
-    return {"service": "Transport Multi-Sociétés", "version": "4.13.0", "health": f"{PUBLIC_BASE_URL}/health", "tracking": f"{PUBLIC_BASE_URL}/suivi?company={DEFAULT_COMPANY_CODE}&code=OUA-00001"}
+    return {"service": "Transport Multi-Sociétés", "version": "4.14.1", "health": f"{PUBLIC_BASE_URL}/health", "tracking": f"{PUBLIC_BASE_URL}/suivi?company={DEFAULT_COMPANY_CODE}&code=OUA-00001"}
 
 
 # Interface web complète : le même client que l'application Android, avec les mêmes rôles.
