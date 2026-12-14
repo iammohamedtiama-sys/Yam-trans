@@ -24,15 +24,15 @@ def frame(**changes):
 def ingest(d,p):return client.post('/api/v2/gps/positions',headers={'Authorization':'Bearer '+d['token']},json=p)
 
 
-def test_document_prefix_and_photo_are_enforced_at_registration_and_sale(setup):
+def test_document_prefix_is_enforced_and_sale_photo_is_optional(setup):
     h,_,_=setup
     for kind,wrong,right in [('CNIB','A12345','B12345'),('Passeport','B12345','A12345')]:
         req={'id':'d'+kind,'customerName':'Client','phone':'70000001','kind':kind,'number':wrong,'photo':identity_photo()}
         assert ops(h,'/documents',req).status_code==422
         assert ops(h,'/documents',{**req,'number':right,'photo':''}).status_code==422
         assert post(h,'/tickets/confirm',{'ticket':ticket(documentNumber=wrong),'document':{'kind':kind,'number':wrong,'photo':identity_photo()}}).status_code==422
-    assert post(h,'/tickets/confirm',{'ticket':ticket(documentNumber='B12345'),'document':{'kind':'CNIB','number':'B12345','photo':''}}).status_code==422
     assert post(h,'/tickets/confirm',{'ticket':ticket(documentNumber='B12345')}).status_code==422
+    assert post(h,'/tickets/confirm',{'ticket':ticket(documentNumber='B12345'),'document':{'kind':'CNIB','number':'B12345','photo':''}}).status_code==200
 
 
 def test_passport_photo_replaces_qr_and_duplicate_scan_does_not_board_twice(setup):
