@@ -471,8 +471,6 @@ def install(app, env):
             except ValidationError:
                 raise HTTPException(422,"Informations de la pièce incomplètes ou invalides")
             number=validate_document_number(doc_req.kind,doc_req.number)
-            if not doc_req.photo:
-                raise HTTPException(422,'Photographiez la pièce avant de l’associer au billet')
             if number!="".join(str(t.get("documentNumber") or "").upper().split()):
                 raise HTTPException(422,"Le numéro confirmé doit correspondre à la pièce du billet")
             if doc_req.expiresOn:
