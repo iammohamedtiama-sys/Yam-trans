@@ -71,3 +71,52 @@ def verified_paid(data, order):
     if not amount.is_finite() or amount!=Decimal(str(order['amount'])) or str(data.get('reference') or '')!=order['id'] or intent_id(data)!=order['intentId'] or str(data.get('currency') or data.get('paymentCurrency') or 'XOF').upper()!='XOF':
         raise HTTPException(409,'Le paiement reçu ne correspond pas à cette commande. Contactez la compagnie.')
     return True
+
+
+# Direct Payment contract ported from the Print Station direct-payment adapter.
+# No redirect, no provider secret or OTP stored in the browser or order.
+DIRECT_NAMES={'ORANGE':'Orange Money','MOOV':'Moov Money','TELECEL':'Telecel Money','SANKM':'Sank Money','CORISM':'Coris Money'}
+
+def direct_init(reference, amount, title):
+    from datetime import datetime, timezone
+    data=api('POST','/projects/{project}/direct-payment/init',{'amount':amount,'reference':reference,'articles':[{'title':title,'description':'Billet de transport','price':amount}],'metadata':{'orderId':reference}})
+    iid=data.get('paymentIntentId')
+    try:
+        expiry=datetime.fromisoformat(str(data.get('expiresAt','')).replace('Z','+00:00'))
+        if expiry.tzinfo is None or expiry<=datetime.now(timezone.utc):raise ValueError()
+    except (ValueError,TypeError):raise HTTPException(502,'Expiration du paiement invalide') from None
+    operators={}
+    for op in data.get('availableOperators') or []:
+        if not isinstance(op,dict):continue
+        code=op.get('code');flow=op.get('flow')
+        if code not in DIRECT_NAMES or op.get('countryCode')!='BF' or flow not in ('ONE_STEP','TWO_STEP','PUSH'):continue
+        try:
+            n=[Decimal(str(op[k])) for k in ('amount','fees','totalAmount','minAmount','maxAmount')]
+            if not all(v.is_finite() and v>=0 and v==v.to_integral_value() for v in n):continue
+        except (KeyError,ValueError,InvalidOperation):continue
+        a,fee,total,minimum,maximum=map(int,n)
+        if a!=amount or total!=a+fee or not minimum<=a<=maximum:continue
+        flow='PUSH' if code=='MOOV' and op.get('requiresOtp') is False else flow
+        item={'code':code,'name':DIRECT_NAMES[code],'flow':flow,'amount':a,'fees':fee,'totalAmount':total}
+        import re
+        if isinstance(op.get('ussdCode'),str) and re.fullmatch(r'\*[0-9*]+#',op['ussdCode']) and len(op['ussdCode'])<=64:item['ussdCode']=op['ussdCode']
+        operators[code]=item
+    if not isinstance(iid,str) or not iid or len(iid)>200 or not operators:raise HTTPException(502,'Aucun opérateur direct disponible')
+    return {'intentId':iid,'expiresAt':expiry.isoformat(),'operators':list(operators.values()),'phase':'READY'}
+
+def direct_send(action, intent, operator, phone, otp=''):
+    if action not in ('send-otp','pay') or operator not in DIRECT_NAMES:raise HTTPException(422,'Opération invalide')
+    body={'paymentIntentId':intent,'operatorCode':operator,'countryCode':'BF','customerMSISDN':phone}
+    if action=='pay' and otp:body['otp']=otp
+    return api('POST','/projects/{project}/direct-payment/'+action,body)
+
+def direct_verified_paid(data,order):
+    d=order.get('direct') or {}
+    op=next((x for x in d.get('operators',[]) if x['code']==d.get('operatorCode')),None)
+    if d.get('phase')!='PAY_SUBMITTED' or not op:return False
+    if data.get('transactionStatus')!='DONE':return False
+    if (str(data.get('id') or data.get('paymentIntentId') or '')!=order['intentId'] or data.get('currency')!='XOF' or data.get('selectedOperator')!=op['code'] or data.get('selectedCountryCode') not in (None,'BF') or data.get('reference') not in (None,'',order['id']) or data.get('paymentAmount')!=order['amount'] or data.get('selectedGrossAmount')!=op['totalAmount'] or data.get('paymentGrossAmount')!=op['totalAmount']):
+        raise HTTPException(409,'Paiement reçu : rapprochement manuel nécessaire')
+    net=data.get('selectedNetAmount')
+    if not isinstance(net,(int,float)) or not 0<=net<=op['totalAmount']:raise HTTPException(409,'Montant net à vérifier')
+    return True
