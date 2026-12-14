@@ -14,6 +14,7 @@ class MerchantRequest(BaseModel):
     apiKey:str=Field(default='',max_length=512)
     mode:Literal['sandbox','production']='sandbox'
     enabled:bool=False
+    directEnabled:bool=False
 
 def cipher():
     secret=os.getenv('YENGAPAY_CONFIG_KEY') or os.getenv('TOKEN_SECRET') or os.getenv('SYNC_API_KEY')
@@ -43,8 +44,8 @@ def install(app,env):
         return c,u
     def safe(db,c):
         cfg=merchant(db,E,c)
-        if cfg is None:return {'source':'environment','configured':yengapay.configured(),'mode':yengapay.mode(),'enabled':True,'groupId':'','projectId':'','hasKey':yengapay.configured()}
-        return {'source':'company','configured':bool(cfg.get('apiKey')),'mode':'sandbox' if 'sandbox' in cfg.get('base','') else 'production','enabled':bool((c.settings or {}).get('yengaEnabled')),'groupId':cfg.get('groupId',''),'projectId':cfg.get('projectId',''),'hasKey':bool(cfg.get('apiKey'))}
+        if cfg is None:return {'source':'environment','configured':yengapay.configured(),'mode':yengapay.mode(),'enabled':True,'directEnabled':bool((c.settings or {}).get('yengaDirectEnabled')),'groupId':'','projectId':'','hasKey':yengapay.configured()}
+        return {'source':'company','configured':bool(cfg.get('apiKey')),'mode':'sandbox' if 'sandbox' in cfg.get('base','') else 'production','enabled':bool((c.settings or {}).get('yengaEnabled')),'directEnabled':bool((c.settings or {}).get('yengaDirectEnabled')),'groupId':cfg.get('groupId',''),'projectId':cfg.get('projectId',''),'hasKey':bool(cfg.get('apiKey'))}
     @app.get('/api/v2/admin/yengapay')
     def read(token=Depends(auth),db=Depends(session)):
         c,u=access(db,token);return safe(db,c)
@@ -59,7 +60,7 @@ def install(app,env):
             with yengapay.merchant_scope(cfg):yengapay.test_connection()
         ident=str(uuid.uuid4());encrypted=cipher().encrypt(json.dumps(cfg).encode()).decode()
         db.add(E(company_id=c.id,entity_type='merchant_secrets',entity_id=ident,payload={'encrypted':encrypted,'createdBy':u.id},version=1,updated_at=now(),deleted=False))
-        c.settings={**(c.settings or {}),'yengaMerchantRef':ident,'yengaEnabled':req.enabled};db.commit();return safe(db,c)
+        c.settings={**(c.settings or {}),'yengaMerchantRef':ident,'yengaEnabled':req.enabled,'yengaDirectEnabled':req.directEnabled and req.enabled};db.commit();return safe(db,c)
     @app.post('/api/v2/admin/yengapay/test')
     def test(token=Depends(auth),db=Depends(session)):
         c,u=access(db,token)
