@@ -1,7 +1,7 @@
-name: Validation synchronisation 4.14.1
+name: Validation synchronisation 4.14.2
 on:
   push:
-    branches: [build/sync-4.14.1]
+    branches: [fix/guichet-20261214]
   workflow_dispatch:
 permissions:
   contents: read
@@ -28,7 +28,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: node --check src/main.js && node --check src/extensions-ui.js && node --test tests/courier-outbox.test.js
+      - run: node --check passenger/main.js && node --check src/identity-ticket-ui.js && node --check src/main.js && node --check src/extensions-ui.js && node --test tests/courier-outbox.test.js
       - run: npm ci
       - run: npm run build
       - run: npm run passenger:build
