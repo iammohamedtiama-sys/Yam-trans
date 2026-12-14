@@ -33,6 +33,13 @@ class Booking(BaseModel):
     passengerCategory:str=Field(default='adult',pattern='^(adult|child)$')
 
 
+class DirectPaymentAction(BaseModel):
+    action:Literal['otp','pay']
+    operatorCode:str=Field(max_length=20)
+    phone:str=Field(max_length=20)
+    expectedTotal:int=Field(strict=True,ge=1)
+    otp:str=Field(default='',max_length=10)
+
 class WalletTopup(BaseModel):
     id:str=Field(pattern=r'^[a-zA-Z0-9-]{16,80}$')
     amount:int=Field(ge=100,le=50000,strict=True)
@@ -192,6 +199,8 @@ def install(app,env):
         db.commit();return {'token':token,'profile':profile(a)}
     def public_order(db,c,o):
         safe={k:o.get(k) for k in ('id','amount','status','tripId','seat','boardingPoint','dropPoint','departureAt','passengerName','phone','expiresAt','checkoutUrl','message','passengerCategory','createdAt')}
+        if o.get('direct'):
+            safe['direct']={k:o['direct'].get(k) for k in ('operators','phase','expiresAt','operatorCode')}
         if o.get('ticketId'):
             t=get(db,c.id,'tickets',o['ticketId']);safe['ticket']={k:t.get(k) for k in ('id','pnr','passengerName','phone','seat','seatClass','boardingPoint','dropPoint','departureAt','fare','paid','status','boarded','busLabel')}
         if safe.get('ticket'):
@@ -238,7 +247,7 @@ def install(app,env):
             out=env['agency_public_info'](db,c.id,agency.get('name',''))
             phone=str(agency.get('phone') or c.phone or '')
             agencies.append({k:out.get(k,'') for k in ('name','city','address','pickupDirections','mapsUrl')}|{'id':agency['id'],'phone':phone})
-        return {'version':'1.1.0','company':c.name,'phone':c.phone,'cities':sorted(cities),'routes':list(routes.values())[:12],'agencies':agencies,'paymentEnabled':payment_enabled(db,c),'walletEnabled':wallet_enabled(c,db),'loyaltyEnabled':loyalty_policy(c).enabled,'currency':'XOF'}
+        return {'version':'1.3.0','company':c.name,'phone':c.phone,'cities':sorted(cities),'routes':list(routes.values())[:12],'agencies':agencies,'paymentEnabled':payment_enabled(db,c),'walletEnabled':wallet_enabled(c,db),'loyaltyEnabled':loyalty_policy(c).enabled,'currency':'XOF'}
     def safe_stops(tr):
         try:return journey_stops(tr)
         except HTTPException:return []
@@ -459,17 +468,57 @@ def install(app,env):
         put(db,c.id,'ticket_holds',{'id':hold_id,'tripId':req.tripId,'seat':req.seat,**segment,'status':'Bloquée','expiresAt':expires.isoformat(),'createdBy':'passenger:'+a['id'],'deviceId':req.id})
         o=put(db,c.id,'passenger_orders',{'id':req.id,**req.model_dump(exclude={'id'}),**segment,'accountId':a['id'],'pnr':'YT-'+secrets.token_hex(12).upper(),'amount':seat['fare'],'status':'Préparation du paiement','merchantRef':(c.settings or {}).get('yengaMerchantRef') or 'legacy','expiresAt':expires.isoformat(),'departureAt':tr['departureAt'],'holdId':hold_id,'createdAt':now().isoformat()});db.commit()
         try:
-            intent=provider(db,c,'create',req.id,o['amount'],segment['boardingPoint']+' → '+segment['dropPoint'],version=o['merchantRef']);iid=yengapay.intent_id(intent);url=yengapay.checkout_url(intent)
+            direct=None
+            if (c.settings or {}).get('yengaDirectEnabled'):
+                direct=provider(db,c,'direct_init',req.id,o['amount'],segment['boardingPoint']+' → '+segment['dropPoint'],version=o['merchantRef']);iid=direct['intentId'];url=''
+            else:
+                intent=provider(db,c,'create',req.id,o['amount'],segment['boardingPoint']+' → '+segment['dropPoint'],version=o['merchantRef']);iid=yengapay.intent_id(intent);url=yengapay.checkout_url(intent)
             if not iid:raise HTTPException(502,'Identifiant du paiement manquant')
         except HTTPException:
             lock_company(db,Company,c.id);o=get(db,c.id,'passenger_orders',req.id);put(db,c.id,'passenger_orders',{**o,'status':'À vérifier','message':'La création du paiement n’a pas pu être confirmée. Contactez la compagnie avec cette référence avant tout nouveau paiement.'});db.commit();raise
-        lock_company(db,Company,c.id);o=get(db,c.id,'passenger_orders',req.id);o=put(db,c.id,'passenger_orders',{**o,'intentId':iid,'checkoutUrl':url,'status':'En attente du paiement'});db.commit();return public_order(db,c,o)
+        lock_company(db,Company,c.id);o=get(db,c.id,'passenger_orders',req.id);o=put(db,c.id,'passenger_orders',{**o,'intentId':iid,'checkoutUrl':url,'status':'En attente du paiement',**({'direct':direct} if direct else {})});db.commit();return public_order(db,c,o)
+
+    @app.post('/api/v2/passenger/orders/{order_id}/direct')
+    def direct_payment(order_id:str,req:DirectPaymentAction,authorization:str=Header(default=''),db=Depends(session)):
+        import re
+        c=company(db,True);a=account(db,c,authorization);db.expire_all();o=get(db,c.id,'passenger_orders',order_id)
+        if o['accountId']!=a['id']:raise HTTPException(404,'Commande introuvable')
+        d=o.get('direct') or {}
+        if o.get('ticketId') or not d or o.get('status')!='En attente du paiement' or not payment_enabled(db,c):raise HTTPException(409,'Commande non disponible')
+        expiry=min(datetime.fromisoformat(d['expiresAt']),datetime.fromisoformat(o['expiresAt']))
+        if expiry<=now():raise HTTPException(409,'Paiement expiré : vérifiez la commande')
+        raw=re.sub(r'[\s-]','',req.phone)
+        if not re.fullmatch(r'(?:\+226|226)?[0-9]{8}',raw):raise HTTPException(422,'Numéro burkinabè invalide')
+        phone='+226'+raw[-8:];digest=hashlib.sha256(phone.encode()).hexdigest()
+        op=next((x for x in d['operators'] if x['code']==req.operatorCode),None)
+        if not op or op['totalAmount']!=req.expectedTotal:raise HTTPException(422,'Opérateur ou montant incorrect')
+        phase=d['phase'];flow=op['flow']
+        if req.action=='otp':
+            if flow!='TWO_STEP' or phase!='READY' or req.otp:raise HTTPException(409,'Demande déjà en cours')
+            next_phase='OTP_SENDING'
+        else:
+            valid=(flow=='PUSH' and phase=='READY' and not req.otp) or (flow=='ONE_STEP' and phase=='READY' and re.fullmatch(r'[0-9]{4,10}',req.otp)) or (flow=='TWO_STEP' and phase=='OTP_READY' and d.get('operatorCode')==req.operatorCode and d.get('phoneHash')==digest and re.fullmatch(r'[0-9]{4,10}',req.otp))
+            if not valid:raise HTTPException(409,'Code ou étape de validation incorrecte')
+            next_phase='PAY_SUBMITTED'
+        # Commit before the provider call: a timeout never permits a duplicate debit.
+        d={**d,'phase':next_phase,'operatorCode':req.operatorCode,'phoneHash':digest}
+        o=put(db,c.id,'passenger_orders',{**o,'direct':d});db.commit()
+        try:
+            provider(db,c,'direct_send','send-otp' if req.action=='otp' else 'pay',o['intentId'],req.operatorCode,phone,req.otp,version=o.get('merchantRef','legacy'))
+        except HTTPException:
+            return public_order(db,c,o)
+        if req.action=='otp':
+            lock_company(db,Company,c.id);db.expire_all();o=get(db,c.id,'passenger_orders',order_id)
+            if o['direct']['phase']=='OTP_SENDING':
+                o=put(db,c.id,'passenger_orders',{**o,'direct':{**o['direct'],'phase':'OTP_READY'}});db.commit()
+        return public_order(db,c,o)
 
     def verify_order(db,c,a,o):
         if o.get('ticketId') or o.get('status')=='Paiement reçu · assistance requise':return public_order(db,c,o)
         if not o.get('intentId'):raise HTTPException(409,'Paiement à vérifier par la compagnie avec la référence de commande')
+        if o.get('direct') and o['direct'].get('phase')!='PAY_SUBMITTED':return public_order(db,c,o)
         data=provider(db,c,'retrieve',o['intentId'],version=o.get('merchantRef','legacy'))
-        if not yengapay.verified_paid(data,o):return public_order(db,c,o)
+        if not (yengapay.direct_verified_paid(data,o) if o.get('direct') else yengapay.verified_paid(data,o)):return public_order(db,c,o)
         lock_company(db,Company,c.id);db.expire_all();o=get(db,c.id,'passenger_orders',o['id'])
         if o.get('ticketId'):return public_order(db,c,o)
         actor=SimpleNamespace(id='passenger:'+a['id'],name=a['name'],agency='Vente en ligne',role='online_sales',modules={})
