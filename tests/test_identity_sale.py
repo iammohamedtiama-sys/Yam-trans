@@ -145,3 +145,14 @@ def test_discount_cannot_bypass_fixed_price_through_sync(setup):
     assert r.status_code==200,r.text
     assert any(c['type']=='discount_disabled' for c in r.json()['conflicts'])
     assert not r.json()['entities'].get('tickets')
+
+
+def test_confirmed_document_number_without_photo_is_accepted(setup):
+    h,cid,_=setup
+    req={'ticket':ticket(documentNumber='B12345'),'document':document(photo='')}
+    r=post(h,'/tickets/confirm',req)
+    assert r.status_code==200,r.text
+    result=ops(h,'/documents/lookup?number=B12345',method='GET')
+    assert result.status_code==200,result.text
+    assert not result.json()['photo']
+    assert result.json()['tickets'][0]['id']==r.json()['ticket']['id']
