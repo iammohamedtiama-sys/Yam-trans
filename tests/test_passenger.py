@@ -164,7 +164,7 @@ def test_direct_payment_is_owned_and_submitted_only_once(setup,payment,monkeypat
         op={'code':'MOOV','name':'Moov Money','flow':'PUSH','amount':5000,'fees':50,'totalAmount':5050}
         monkeypatch.setattr(yengapay,'direct_init',lambda ref,*args:{'intentId':'direct-1','operators':[op],'phase':'READY','expiresAt':(datetime.now(timezone.utc)+timedelta(minutes=10)).isoformat()})
         monkeypatch.setattr(yengapay,'direct_send',lambda *args:calls.append(args) or {})
-        r=client.post('/api/v2/passenger/orders',headers=h,json=booking())
+        r=client.post('/api/v2/passenger/orders',headers=h,json={**booking(),'paymentMode':'direct'})
         assert r.status_code==200,r.text
         assert not r.json()['checkoutUrl'] and r.json()['direct']['phase']=='READY'
         url='/api/v2/passenger/orders/client-order-0000001/direct'
