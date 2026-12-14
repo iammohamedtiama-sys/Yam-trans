@@ -122,7 +122,7 @@ def test_service_requests_ownership_and_staff_response(setup,payment):
 
 def test_public_config_search_and_tracking_do_not_leak_private_data(setup):
     cfg=client.get('/api/v2/passenger/config');assert cfg.status_code==200,cfg.text
-    assert cfg.json()['version']=='1.1.0'
+    assert cfg.json()['version']=='1.3.0'
     assert cfg.json()['routes'][0]['fare']==5000
     day=setup[2][:10]
     search=client.get('/api/v2/passenger/trips',params={'origin':'ouaga','destination':'bobo','date':day,'category':'adult'})
@@ -152,3 +152,35 @@ def test_disabled_ticket_module_still_allows_profile_but_blocks_new_sales(setup,
     assert client.get('/api/v2/passenger/me',headers=h).status_code==200
     assert client.get('/api/v2/passenger/config').json()['routes']==[]
     assert client.post('/api/v2/passenger/orders',headers=h,json=booking()).status_code==503
+
+
+def test_direct_payment_is_owned_and_submitted_only_once(setup,payment,monkeypatch):
+    from datetime import datetime,timezone,timedelta
+    _,cid,_=setup
+    with m.SessionLocal() as db:
+        company=db.get(m.Company,cid);old=dict(company.settings);company.settings={**old,'yengaDirectEnabled':True};db.commit()
+    try:
+        h=register();other=register('other@example.com');calls=[]
+        op={'code':'MOOV','name':'Moov Money','flow':'PUSH','amount':5000,'fees':50,'totalAmount':5050}
+        monkeypatch.setattr(yengapay,'direct_init',lambda ref,*args:{'intentId':'direct-1','operators':[op],'phase':'READY','expiresAt':(datetime.now(timezone.utc)+timedelta(minutes=10)).isoformat()})
+        monkeypatch.setattr(yengapay,'direct_send',lambda *args:calls.append(args) or {})
+        r=client.post('/api/v2/passenger/orders',headers=h,json=booking())
+        assert r.status_code==200,r.text
+        assert not r.json()['checkoutUrl'] and r.json()['direct']['phase']=='READY'
+        url='/api/v2/passenger/orders/client-order-0000001/direct'
+        body={'action':'pay','operatorCode':'MOOV','phone':'70000001','expectedTotal':5050,'otp':''}
+        assert client.post(url,headers=other,json=body).status_code==404
+        assert client.post(url,headers=h,json={**body,'expectedTotal':1}).status_code==422
+        r=client.post(url,headers=h,json=body);assert r.status_code==200,r.text
+        assert r.json()['direct']['phase']=='PAY_SUBMITTED'
+        assert client.post(url,headers=h,json=body).status_code==409
+        assert len(calls)==1
+        monkeypatch.setattr(yengapay,'retrieve',lambda _:{'id':'direct-1','transactionStatus':'DONE','currency':'XOF','selectedOperator':'MOOV','paymentAmount':5000,'paymentGrossAmount':1,'selectedGrossAmount':5050,'selectedNetAmount':5000})
+        verify='/api/v2/passenger/orders/client-order-0000001/verify'
+        assert client.post(verify,headers=h).status_code==409
+        monkeypatch.setattr(yengapay,'retrieve',lambda _:{'id':'direct-1','transactionStatus':'DONE','currency':'XOF','selectedOperator':'MOOV','paymentAmount':5000,'paymentGrossAmount':5050,'selectedGrossAmount':5050,'selectedNetAmount':5000})
+        r=client.post(verify,headers=h);assert r.status_code==200,r.text
+        assert r.json().get('ticket')
+    finally:
+        with m.SessionLocal() as db:
+            company=db.get(m.Company,cid);company.settings=old;db.commit()
