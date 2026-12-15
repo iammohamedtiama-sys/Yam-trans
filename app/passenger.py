@@ -266,7 +266,7 @@ def install(app,env):
             out=env['agency_public_info'](db,c.id,agency.get('name',''))
             phone=str(agency.get('phone') or c.phone or '')
             agencies.append({k:out.get(k,'') for k in ('name','city','address','pickupDirections','mapsUrl')}|{'id':agency['id'],'phone':phone})
-        return {'version':'1.3.0','company':c.name,'phone':c.phone,'cities':sorted(cities),'routes':sorted(routes.values(),key=lambda r:departure({'departureAt':r['nextDepartureAt']}))[:12],'agencies':agencies,'paymentEnabled':payment_enabled(db,c),'directPaymentEnabled':payment_enabled(db,c) and bool((c.settings or {}).get('yengaDirectEnabled')),'walletEnabled':wallet_enabled(c,db),'loyaltyEnabled':loyalty_policy(c).enabled,'currency':'XOF'}
+        return {'version':'1.3.1','company':c.name,'phone':c.phone,'cities':sorted(cities),'routes':sorted(routes.values(),key=lambda r:departure({'departureAt':r['nextDepartureAt']}))[:12],'agencies':agencies,'paymentEnabled':payment_enabled(db,c),'directPaymentEnabled':payment_enabled(db,c) and bool((c.settings or {}).get('yengaDirectEnabled')),'walletEnabled':wallet_enabled(c,db),'loyaltyEnabled':loyalty_policy(c).enabled,'currency':'XOF'}
     def safe_stops(tr):
         try:return journey_stops(tr)
         except HTTPException:return []
