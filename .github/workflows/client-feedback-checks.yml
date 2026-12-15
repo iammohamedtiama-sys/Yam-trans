@@ -1,7 +1,7 @@
-name: Validation synchronisation 4.14.2
+name: Validation synchronisation 4.14.3
 on:
   push:
-    branches: [fix/guichet-20261214]
+    branches: [fix/passenger-visibility-20261215]
   workflow_dispatch:
 permissions:
   contents: read
