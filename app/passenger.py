@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from sqlalchemy import select
 from . import yengapay
 from .merchant_config import merchant
-from .journey import journey_stops, canonical_segment
+from .journey import journey_stops, canonical_segment, stop_key
 from .transport import active, overlap, bus_seats, route_fare, lock_company, ConfirmRequest
 
 class Credentials(BaseModel):
@@ -106,6 +106,22 @@ class ServiceRequest(BaseModel):
 class RequestReply(BaseModel):
     status:Literal['Reçue','En traitement','Clôturée']
     reply:str=Field(min_length=3,max_length=1500)
+
+def public_city_key(value):
+    key=stop_key(value).replace('-', ' ')
+    key=' '.join(key.split())
+    return {'ouaga':'ouagadougou','bobo':'bobo dioulasso'}.get(key,key)
+
+def passenger_segment(trip,origin,destination):
+    # Exact stop names always win. Aliases are accepted only when unambiguous.
+    stops=journey_stops(trip)
+    def resolve(value):
+        exact=[s for s in stops if stop_key(s)==stop_key(value)]
+        if len(exact)==1:return exact[0]
+        matches=[s for s in stops if public_city_key(s)==public_city_key(value)]
+        if len(matches)==1:return matches[0]
+        raise HTTPException(422,'Ville absente ou arrêt ambigu')
+    return canonical_segment(trip,{'boardingPoint':resolve(origin),'dropPoint':resolve(destination)})
 
 def install(app,env):
     Entity,Company=env['EntityV3'],env['Company']; session=env['db_session']; now=env['utcnow']
@@ -233,13 +249,15 @@ def install(app,env):
 
     @app.get('/api/v2/passenger/config')
     def config(db=Depends(session)):
-        c=company(db);cities={s for t in rows(db,c.id,'ticket_trips') for s in safe_stops(t)}
+        c=company(db);cities=set()
         routes={}
         for tr in rows(db,c.id,'ticket_trips'):
             try:
                 q=quote_trip(db,c,tr,canonical_segment(tr,{}));prices=[seat['fare'] for seat in q['seats'] if seat['available'] and seat['fare'] is not None]
                 if not prices:continue
-                key=(q['boardingPoint'],q['dropPoint']);r=routes.setdefault(key,{'origin':key[0],'destination':key[1],'fare':min(prices),'departures':0})
+                cities.update(q['stops'])
+                key=(q['boardingPoint'],q['dropPoint']);r=routes.setdefault(key,{'origin':key[0],'destination':key[1],'fare':min(prices),'departures':0,'nextDepartureAt':q['departureAt']})
+                if departure(tr)<departure({'departureAt':r['nextDepartureAt']}):r['nextDepartureAt']=q['departureAt']
                 r['fare']=min(r['fare'],min(prices));r['departures']+=1
             except HTTPException:continue
         agencies=[]
@@ -248,7 +266,7 @@ def install(app,env):
             out=env['agency_public_info'](db,c.id,agency.get('name',''))
             phone=str(agency.get('phone') or c.phone or '')
             agencies.append({k:out.get(k,'') for k in ('name','city','address','pickupDirections','mapsUrl')}|{'id':agency['id'],'phone':phone})
-        return {'version':'1.3.0','company':c.name,'phone':c.phone,'cities':sorted(cities),'routes':list(routes.values())[:12],'agencies':agencies,'paymentEnabled':payment_enabled(db,c),'directPaymentEnabled':payment_enabled(db,c) and bool((c.settings or {}).get('yengaDirectEnabled')),'walletEnabled':wallet_enabled(c,db),'loyaltyEnabled':loyalty_policy(c).enabled,'currency':'XOF'}
+        return {'version':'1.3.0','company':c.name,'phone':c.phone,'cities':sorted(cities),'routes':sorted(routes.values(),key=lambda r:departure({'departureAt':r['nextDepartureAt']}))[:12],'agencies':agencies,'paymentEnabled':payment_enabled(db,c),'directPaymentEnabled':payment_enabled(db,c) and bool((c.settings or {}).get('yengaDirectEnabled')),'walletEnabled':wallet_enabled(c,db),'loyaltyEnabled':loyalty_policy(c).enabled,'currency':'XOF'}
     def safe_stops(tr):
         try:return journey_stops(tr)
         except HTTPException:return []
@@ -260,8 +278,9 @@ def install(app,env):
         except ValueError:raise HTTPException(422,'Date invalide') from None
         result=[]
         for tr in rows(db,c.id,'ticket_trips'):
-            if not str(tr.get('departureAt','')).startswith(date):continue
-            try:result.append(quote_trip(db,c,tr,{**canonical_segment(tr,{'boardingPoint':origin,'dropPoint':destination}),'passengerCategory':category}))
+            try:
+                if departure(tr).astimezone(timezone.utc).date().isoformat()!=date:continue
+                result.append(quote_trip(db,c,tr,{**passenger_segment(tr,origin,destination),'passengerCategory':category}))
             except HTTPException:continue
         return {'trips':sorted(result,key=lambda t:t['departureAt'])[:100]}
 
