@@ -184,3 +184,26 @@ def test_direct_payment_is_owned_and_submitted_only_once(setup,payment,monkeypat
     finally:
         with m.SessionLocal() as db:
             company=db.get(m.Company,cid);company.settings=old;db.commit()
+
+
+def test_public_search_resolves_abbreviations_and_catalog_refresh(setup):
+    day=setup[2][:10]
+    cfg=client.get('/api/v2/passenger/config').json()
+    assert cfg['routes'][0]['nextDepartureAt'][:10]==day
+    r=client.get('/api/v2/passenger/trips',params={'origin':'Ouagadougou','destination':'Bobo-Dioulasso','date':day,'category':'adult'})
+    assert r.status_code==200,r.text
+    t=r.json()['trips'][0]
+    assert t['boardingPoint']=='Ouaga' and t['dropPoint']=='Bobo' and t['available']==2
+    with m.SessionLocal() as db:
+        row=db.get(m.EntityV3,{'company_id':setup[1],'entity_type':'ticket_trips','entity_id':'trip'})
+        row.payload={**row.payload,'origin':'BOBO','destination':'OUAGA','stops':'','status':'Ouvert à la vente'}
+        db.commit()
+    result=client.get('/api/v2/passenger/trips',params={'origin':'Bobo Dioulasso','destination':'Ouagadougou','date':day,'category':'adult'}).json()
+    assert len(result['trips'])==1 and result['trips'][0]['boardingPoint']=='BOBO'
+    assert client.get('/api/v2/passenger/config').json()['routes'][0]['origin']=='BOBO'
+
+def test_city_aliases_do_not_guess_between_distinct_stops():
+    from app.passenger import passenger_segment
+    trip={'origin':'BOBO','stops':['Bobo Dioulasso'],'destination':'OUAGA'}
+    assert passenger_segment(trip,'BOBO','Ouagadougou')['boardingPoint']=='BOBO'
+    with pytest.raises(HTTPException):passenger_segment(trip,'Bobo-Dioulasso','Ouagadougou')
