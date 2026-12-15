@@ -18,7 +18,7 @@ function notify(message,error=false){noticeHost.innerHTML=`${i(error?'help':'che
 async function api(path,body,method=body===undefined?'GET':'POST'){
  if(!navigator.onLine)throw Error('Vous êtes hors connexion. Vos billets enregistrés restent accessibles dans Mes voyages.');
  const oldToken=token,controller=new AbortController(),timer=setTimeout(()=>controller.abort(),20000);let response;
- try{response=await fetch(base+'/api/v2/passenger'+path,{method,signal:controller.signal,headers:{'Content-Type':'application/json',...(oldToken?{Authorization:'Bearer '+oldToken}:{})},...(body!==undefined?{body:JSON.stringify(body)}:{})})}catch{throw Error('La connexion n’a pas abouti. Actualisez vos commandes avant de recommencer un paiement.')}finally{clearTimeout(timer)}
+ try{response=await fetch(base+'/api/v2/passenger'+path,{method,cache:'no-store',signal:controller.signal,headers:{'Content-Type':'application/json',...(oldToken?{Authorization:'Bearer '+oldToken}:{})},...(body!==undefined?{body:JSON.stringify(body)}:{})})}catch{throw Error('La connexion n’a pas abouti. Actualisez vos commandes avant de recommencer un paiement.')}finally{clearTimeout(timer)}
  if(oldToken!==token)throw Error('Votre session a changé. Recommencez.');
  const data=await response.json().catch(()=>({detail:'Réponse du serveur illisible.'}));
  if(!response.ok){if(response.status===401){clearSession();render()}const error=Error(response.status===404&&path==='/config'?'Le service voyageurs attend la mise à jour du serveur.':typeof data.detail==='string'?data.detail:'Vérifiez les informations du formulaire.');error.status=response.status;throw error}return data;
@@ -46,6 +46,7 @@ async function refreshVisibleCatalog(){
  if(before!==page||loading||drawer)return;
  const live=document.querySelector('#searchForm');
  if(live)criteria={...criteria,...Object.fromEntries(new FormData(live))};
+ if(page==='search'&&resultsLoaded&&criteria.origin&&criteria.destination){await run(null,doSearch);return;}
  render();
 }
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)void refreshVisibleCatalog()});
