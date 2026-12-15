@@ -122,7 +122,7 @@ def test_service_requests_ownership_and_staff_response(setup,payment):
 
 def test_public_config_search_and_tracking_do_not_leak_private_data(setup):
     cfg=client.get('/api/v2/passenger/config');assert cfg.status_code==200,cfg.text
-    assert cfg.json()['version']=='1.3.0'
+    assert cfg.json()['version']=='1.3.1'
     assert cfg.json()['routes'][0]['fare']==5000
     day=setup[2][:10]
     search=client.get('/api/v2/passenger/trips',params={'origin':'ouaga','destination':'bobo','date':day,'category':'adult'})
