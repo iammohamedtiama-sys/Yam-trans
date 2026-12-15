@@ -1,7 +1,7 @@
-name: Voyageurs Android 1.3.0 - test
+name: Voyageurs Android 1.3.1 - test
 on:
   push:
-    branches: [fix/guichet-20261214]
+    branches: [fix/passenger-visibility-20261215]
 permissions:
   contents: read
 jobs:
@@ -35,9 +35,9 @@ jobs:
           from PIL import Image
           gradle = Path('android/app/build.gradle')
           text = gradle.read_text()
-          text,n = re.subn(r'versionCode\s+\d+', 'versionCode 130', text)
+          text,n = re.subn(r'versionCode\s+\d+', 'versionCode 131', text)
           assert n == 1
-          text,n = re.subn(r'versionName\s+"[^"]+"', 'versionName "1.3.0"', text)
+          text,n = re.subn(r'versionName\s+"[^"]+"', 'versionName "1.3.1"', text)
           assert n == 1
           gradle.write_text(text)
           res = Path('android/app/src/main/res')
@@ -61,14 +61,14 @@ jobs:
           "$TOOLS/aapt" dump badging "$APK" | head -15 > apk-info.txt
           cat apk-info.txt
           grep -F "name='com.yamtrans.voyageurs.test'" apk-info.txt
-          grep -F "versionName='1.3.0'" apk-info.txt
+          grep -F "versionName='1.3.1'" apk-info.txt
           mkdir -p delivery
-          cp "$APK" delivery/Al-Bader-1.3.0-test.apk
+          cp "$APK" delivery/Al-Bader-1.3.1-test.apk
           cp apk-info.txt delivery/
           printf '%s\n' 'Installation de test indépendante. Ne remplace pas les versions signées précédentes. Signature debug temporaire. Pas de livraison production.' > delivery/LISEZ-MOI.txt
           (cd delivery && sha256sum *.apk > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         with:
-          name: Al-Bader-1.3.0-test
+          name: Al-Bader-1.3.1-test
           path: frontend/delivery/
           if-no-files-found: error
